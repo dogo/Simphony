@@ -1,6 +1,6 @@
 # Simphony — Technical Specification v0.1
 
-**Status:** revision 2 — PoC 1 and PoC 2 validated on Xcode 27.3 / Swift 6.4.4 (iOS 17.0 and iOS 27.3, including Tuist 4.220.0); ready for Milestone 2 (Discovery).
+**Status:** revision 2 — Milestones 1 through 5 implemented and validated end-to-end on Xcode 27.3 / Swift 6.4.4 (iOS 17.0 and iOS 27.3, including Tuist 4.220.0); ready for Milestone 6 (Integration & Release).
 
 ## 1. Runtime Trait
 
@@ -251,17 +251,17 @@ Dependencies: `SimphonyModel` contains `Platform`, `RuntimeVersion`, constraints
 
 - [x] Incompatible test skipped via `Cmd+U`.
 - [x] Compatible test executed via `Cmd+U`.
-- [ ] Test with two runtimes executed exactly twice when both are available.
-- [ ] Test without trait executed once by the CLI.
+- [x] Test with two runtimes executed exactly twice when both are available.
+- [x] Test without trait executed once by the CLI.
 - [x] Suite inheritance works correctly.
 - [x] Constraint intersection works correctly.
 - [x] Minor and patch versions are respected.
 - [x] Missing runtime produces the expected exit code.
 - [x] Non-interpretable declarations produce explicit diagnostics.
-- [ ] Test failures do not block other runtime groups.
-- [ ] Parallel runs do not share mutable artifacts.
-- [ ] Reports distinguish the same test across different runtimes.
-- [ ] Generated Tuist projects work without Tuist-specific integration.
+- [x] Test failures do not block other runtime groups.
+- [x] Parallel runs do not share mutable artifacts.
+- [x] Reports distinguish the same test across different runtimes.
+- [x] Generated Tuist projects work without Tuist-specific integration.
 - [x] `plan` neither builds nor executes tests.
 - [x] CLI builds and links without any dependency on `Testing`.
 - [x] Implicit default selects the latest compatible destination.

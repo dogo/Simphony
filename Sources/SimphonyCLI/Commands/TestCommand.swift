@@ -17,29 +17,43 @@ struct TestCommand: AsyncParsableCommand {
                 overrides: options.makeOverrides()
             )
 
-            let discovery = try DiscoveryService().discoverProvisional(
-                container: config.container,
-                scheme: config.scheme
-            )
-
-            let catalog = try await SimctlClient().loadCatalog()
-
-            let plan = try ExecutionPlanner().plan(
-                discovery: discovery,
-                catalog: catalog,
-                configuration: config
-            )
-
             if config.dryRun {
+                let discovery = try DiscoveryService().discoverProvisional(
+                    container: config.container,
+                    scheme: config.scheme
+                )
+                let catalog = try await SimctlClient().loadCatalog()
+                let plan = try ExecutionPlanner().plan(
+                    discovery: discovery,
+                    catalog: catalog,
+                    configuration: config
+                )
+
                 print(PlanMatrixFormatter().format(plan))
                 print("")
                 print("Planned xcodebuild commands (dry-run):")
+                if let primary = plan.groups.last {
+                    let buildArgs = XcodebuildCommandBuilder.buildForTestingArguments(
+                        container: config.container,
+                        scheme: config.scheme,
+                        configuration: config.buildConfiguration,
+                        derivedDataPath: "\(config.outputDirectory)/tmp/DerivedData",
+                        destinationUDID: primary.deviceUDID
+                    )
+                    print("  xcodebuild " + buildArgs.joined(separator: " "))
+                }
                 for group in plan.groups {
-                    let containerFlag = switch config.container {
-                    case let .project(path): "-project \"\(path)\""
-                    case let .workspace(path): "-workspace \"\(path)\""
-                    }
-                    print("  xcodebuild test-without-building \(containerFlag) -scheme \"\(config.scheme)\" -configuration \"\(config.buildConfiguration)\" -destination \"id=\(group.deviceUDID)\" # \(group.testIdentifiers.count) test(s)")
+                    let slug = XcodebuildCommandBuilder.runtimeSlug(for: group.runtimeVersion)
+                    let args = XcodebuildCommandBuilder.testWithoutBuildingArguments(
+                        container: config.container,
+                        scheme: config.scheme,
+                        configuration: config.buildConfiguration,
+                        derivedDataPath: "\(config.outputDirectory)/tmp/DerivedData",
+                        destinationUDID: group.deviceUDID,
+                        onlyTestingResponseFile: "\(config.outputDirectory)/tmp/only-\(slug).txt",
+                        resultBundlePath: "\(config.outputDirectory)/xcresults/\(slug).xcresult"
+                    )
+                    print("  xcodebuild " + args.joined(separator: " ") + " # \(group.testIdentifiers.count) test(s)")
                 }
 
                 let exitCode = plan.plannedExitCode
@@ -49,8 +63,17 @@ struct TestCommand: AsyncParsableCommand {
                 return
             }
 
-            CLIErrorPrinter.writeStderr("Live execution in 'simphony test' is scheduled for Milestone 4 (use 'simphony plan' or 'simphony test --dry-run' for planning).")
-            throw ExitCode(SimphonyExitCode.executionFailure.rawValue)
+            let outcome = try await XcodebuildExecutor().execute(configuration: config)
+            print(
+                ConsoleReportFormatter().format(
+                    outcome.report,
+                    outputDirectory: outcome.outputDirectory
+                )
+            )
+
+            if outcome.exitCode != .success {
+                throw ExitCode(outcome.exitCode.rawValue)
+            }
         } catch let exitCode as ExitCode {
             throw exitCode
         } catch {

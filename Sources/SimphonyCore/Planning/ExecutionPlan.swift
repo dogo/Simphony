@@ -139,7 +139,7 @@ public struct ExecutionPlan: Sendable, Hashable, Codable {
 
     public func encodePrettyJSON() throws -> Data {
         let encoder = JSONEncoder()
-        encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+        encoder.outputFormatting = [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]
         return try encoder.encode(self)
     }
 }
