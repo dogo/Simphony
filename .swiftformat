@@ -5,4 +5,4 @@
 --self remove
 --importgrouping testable-bottom
 --disable blankLinesAtEndOfScope,wrapMultilineStatementBraces
---exclude .build,.simphony,Fixtures/TuistProject/TuistFixture.xcodeproj,Fixtures/TuistProject/TuistFixture.xcworkspace,Fixtures/TuistProject/Derived
+--exclude .build,CLI/.build,.simphony,Fixtures/TuistProject/TuistFixture.xcodeproj,Fixtures/TuistProject/TuistFixture.xcworkspace,Fixtures/TuistProject/Derived

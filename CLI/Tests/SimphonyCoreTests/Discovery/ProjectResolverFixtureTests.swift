@@ -10,6 +10,7 @@ struct ProjectResolverFixtureTests {
             .deletingLastPathComponent() // Discovery
             .deletingLastPathComponent() // SimphonyCoreTests
             .deletingLastPathComponent() // Tests
+            .deletingLastPathComponent() // CLI
             .deletingLastPathComponent() // repo root
     }
 

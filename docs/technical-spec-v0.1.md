@@ -182,27 +182,31 @@ Deterministic precedence (highest to lowest): `130 > 2 > 6 > 3 > 4 > 5 > 7 > 1 >
 
 ```text
 Simphony/
-├── Package.swift
+├── Package.swift                 # Zero-dependency library package (SimphonyModel + Simphony)
 ├── Sources/
 │   ├── Simphony/
 │   │   └── Traits/
-│   ├── SimphonyModel/
-│   │   ├── Platform/
-│   │   ├── Runtime/
-│   │   └── Version/
-│   ├── SimphonyCore/
-│   │   ├── Configuration/
-│   │   ├── Discovery/
-│   │   ├── Planning/
-│   │   ├── Simulator/
-│   │   ├── Execution/
-│   │   └── Reporting/
-│   └── SimphonyCLI/Commands/
+│   └── SimphonyModel/
+│       ├── Platform/
+│       ├── Runtime/
+│       └── Version/
 ├── Tests/
 │   ├── SimphonyModelTests/
-│   ├── SimphonyTests/
-│   ├── SimphonyCoreTests/
-│   └── SimphonyCLITests/
+│   └── SimphonyTests/
+├── CLI/
+│   ├── Package.swift             # CLI package (.package(path: "..") + SwiftSyntax, XcodeProj, Yams, ArgumentParser)
+│   ├── Sources/
+│   │   ├── SimphonyCore/
+│   │   │   ├── Configuration/
+│   │   │   ├── Discovery/
+│   │   │   ├── Planning/
+│   │   │   ├── Simulator/
+│   │   │   ├── Execution/
+│   │   │   └── Reporting/
+│   │   └── SimphonyCLI/Commands/
+│   └── Tests/
+│       ├── SimphonyCoreTests/
+│       └── SimphonyCLITests/
 └── Fixtures/
     ├── XcodeProject/
     ├── XcodeWorkspace/

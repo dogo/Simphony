@@ -41,6 +41,7 @@ struct XcodebuildExecutorTests {
             .deletingLastPathComponent() // Execution
             .deletingLastPathComponent() // SimphonyCoreTests
             .deletingLastPathComponent() // Tests
+            .deletingLastPathComponent() // CLI
             .deletingLastPathComponent() // repo root
     }
 

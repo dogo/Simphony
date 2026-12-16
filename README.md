@@ -33,10 +33,10 @@ dependencies: [
 To build the CLI locally:
 
 ```bash
-swift build -c release --product simphony
+swift build --package-path CLI -c release --product simphony
 ```
 
-The binary is built at `.build/release/simphony`.
+The binary is built at `CLI/.build/release/simphony`. The root `Package.swift` exposes only `Simphony` and `SimphonyModel` with **zero external dependencies**, so consumer apps never pull `swift-syntax` or CLI dependencies into their `Package.resolved`.
 
 ## Usage
 

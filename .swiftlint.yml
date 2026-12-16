@@ -1,10 +1,13 @@
 included:
   - Sources
   - Tests
+  - CLI/Sources
+  - CLI/Tests
   - Fixtures
 
 excluded:
   - .build
+  - CLI/.build
   - .simphony
   - Fixtures/TuistProject/TuistFixture.xcodeproj
   - Fixtures/TuistProject/TuistFixture.xcworkspace

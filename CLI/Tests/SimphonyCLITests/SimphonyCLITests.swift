@@ -8,6 +8,7 @@ struct SimphonyCLITests {
         URL(fileURLWithPath: #filePath)
             .deletingLastPathComponent() // SimphonyCLITests
             .deletingLastPathComponent() // Tests
+            .deletingLastPathComponent() // CLI
             .deletingLastPathComponent() // repo root
     }
 
@@ -21,7 +22,7 @@ struct SimphonyCLITests {
             }
         }
 
-        let fallback = repoRoot.appendingPathComponent(".build/debug/simphony")
+        let fallback = repoRoot.appendingPathComponent("CLI/.build/debug/simphony")
         if FileManager.default.isExecutableFile(atPath: fallback.path) {
             return fallback
         }
