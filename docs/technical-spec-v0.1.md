@@ -256,17 +256,17 @@ Dependencies: `SimphonyModel` contains `Platform`, `RuntimeVersion`, constraints
 - [x] Suite inheritance works correctly.
 - [x] Constraint intersection works correctly.
 - [x] Minor and patch versions are respected.
-- [ ] Missing runtime produces the expected exit code.
+- [x] Missing runtime produces the expected exit code.
 - [x] Non-interpretable declarations produce explicit diagnostics.
 - [ ] Test failures do not block other runtime groups.
 - [ ] Parallel runs do not share mutable artifacts.
 - [ ] Reports distinguish the same test across different runtimes.
 - [ ] Generated Tuist projects work without Tuist-specific integration.
-- [ ] `plan` neither builds nor executes tests.
+- [x] `plan` neither builds nor executes tests.
 - [x] CLI builds and links without any dependency on `Testing`.
-- [ ] Implicit default selects the latest compatible destination.
-- [ ] Runtimes excluded by `--runtime` filter do not trigger incomplete coverage.
-- [ ] Test failure combined with missing runtime under `skip` returns exit `1`.
+- [x] Implicit default selects the latest compatible destination.
+- [x] Runtimes excluded by `--runtime` filter do not trigger incomplete coverage.
+- [x] Test failure combined with missing runtime under `skip` returns exit `1`.
 - [x] Provisional plans are distinguishable from validated plans.
 
 ## 8. Risks and Required Proofs of Concept

@@ -1,0 +1,172 @@
+import Foundation
+import SimphonyCore
+import SimphonyModel
+import Testing
+
+private struct MockProcessRunner: ProcessRunning {
+    let responses: [String: Data]
+
+    func run(
+        executable: String,
+        arguments: [String],
+        environment: [String: String]?,
+        currentDirectory: String?
+    ) async throws -> ProcessOutput {
+        let key = arguments.joined(separator: " ")
+        guard let data = responses[key] else {
+            return ProcessOutput(exitCode: 1, stdout: Data(), stderr: Data("unexpected args: \(key)".utf8))
+        }
+        return ProcessOutput(exitCode: 0, stdout: data, stderr: Data())
+    }
+}
+
+@Suite("SimctlClient & SimulatorSelector")
+struct SimctlAndSelectorTests {
+    private let runtimesJSON = """
+    {
+      "runtimes": [
+        {
+          "identifier": "com.apple.CoreSimulator.SimRuntime.iOS-18-0",
+          "platform": "iOS",
+          "version": "18.0",
+          "buildversion": "22A1",
+          "name": "iOS 18.0",
+          "isAvailable": true
+        },
+        {
+          "identifier": "com.apple.CoreSimulator.SimRuntime.iOS-18-5",
+          "platform": "iOS",
+          "version": "18.5",
+          "buildversion": "22F1",
+          "name": "iOS 18.5",
+          "isAvailable": true
+        },
+        {
+          "identifier": "com.apple.CoreSimulator.SimRuntime.tvOS-18-5",
+          "platform": "tvOS",
+          "version": "18.5",
+          "name": "tvOS 18.5",
+          "isAvailable": true
+        },
+        {
+          "identifier": "com.apple.CoreSimulator.SimRuntime.iOS-26-2",
+          "platform": "iOS",
+          "version": "26.2",
+          "buildversion": "23C1",
+          "name": "iOS 26.2",
+          "isAvailable": true
+        }
+      ]
+    }
+    """
+
+    private let devicesJSON = """
+    {
+      "devices": {
+        "com.apple.CoreSimulator.SimRuntime.iOS-18-0": [
+          {
+            "udid": "UDID-180-IPHONE15",
+            "name": "iPhone 15",
+            "deviceTypeIdentifier": "com.apple.CoreSimulator.SimDeviceType.iPhone-15",
+            "state": "Shutdown",
+            "isAvailable": true
+          }
+        ],
+        "com.apple.CoreSimulator.SimRuntime.iOS-18-5": [
+          {
+            "udid": "UDID-185-IPAD",
+            "name": "iPad Pro",
+            "deviceTypeIdentifier": "com.apple.CoreSimulator.SimDeviceType.iPad-Pro",
+            "state": "Shutdown",
+            "isAvailable": true
+          },
+          {
+            "udid": "UDID-185-IPHONE16",
+            "name": "iPhone 16",
+            "deviceTypeIdentifier": "com.apple.CoreSimulator.SimDeviceType.iPhone-16",
+            "state": "Shutdown",
+            "isAvailable": true
+          },
+          {
+            "udid": "UDID-185-IPHONE15",
+            "name": "iPhone 15",
+            "deviceTypeIdentifier": "com.apple.CoreSimulator.SimDeviceType.iPhone-15",
+            "state": "Shutdown",
+            "isAvailable": true
+          }
+        ],
+        "com.apple.CoreSimulator.SimRuntime.iOS-26-2": [
+          {
+            "udid": "UDID-262-IPHONE17",
+            "name": "iPhone 17",
+            "deviceTypeIdentifier": "com.apple.CoreSimulator.SimDeviceType.iPhone-17",
+            "state": "Shutdown",
+            "isAvailable": true
+          }
+        ]
+      }
+    }
+    """
+
+    private let deviceTypesJSON = """
+    {
+      "devicetypes": [
+        { "identifier": "com.apple.CoreSimulator.SimDeviceType.iPhone-15", "name": "iPhone 15", "productFamily": "iPhone" },
+        { "identifier": "com.apple.CoreSimulator.SimDeviceType.iPhone-16", "name": "iPhone 16", "productFamily": "iPhone" },
+        { "identifier": "com.apple.CoreSimulator.SimDeviceType.iPhone-17", "name": "iPhone 17", "productFamily": "iPhone" },
+        { "identifier": "com.apple.CoreSimulator.SimDeviceType.iPad-Pro", "name": "iPad Pro", "productFamily": "iPad" }
+      ]
+    }
+    """
+
+    @Test("Loads and parses simctl JSON catalog filtering to iOS runtimes")
+    func loadsCatalogViaMockRunner() async throws {
+        let mock = MockProcessRunner(responses: [
+            "simctl list runtimes --json": Data(runtimesJSON.utf8),
+            "simctl list devices --json": Data(devicesJSON.utf8),
+            "simctl list devicetypes --json": Data(deviceTypesJSON.utf8),
+        ])
+
+        let catalog = try await SimctlClient(processRunner: mock).loadCatalog()
+        #expect(catalog.runtimes.map(\.version) == [
+            OSVersion(major: 18, minor: 0, patch: 0),
+            OSVersion(major: 18, minor: 5, patch: 0),
+            OSVersion(major: 26, minor: 2, patch: 0),
+        ])
+        #expect(catalog.devices.count == 5)
+        #expect(catalog.deviceTypes.count == 4)
+    }
+
+    @Test("Selects latest-patch runtime and follows deterministic device preference order")
+    func deterministicSelectionOrder() async throws {
+        let mock = MockProcessRunner(responses: [
+            "simctl list runtimes --json": Data(runtimesJSON.utf8),
+            "simctl list devices --json": Data(devicesJSON.utf8),
+            "simctl list devicetypes --json": Data(deviceTypesJSON.utf8),
+        ])
+        let catalog = try await SimctlClient(processRunner: mock).loadCatalog()
+        let selector = SimulatorSelector()
+
+        // 1. latest-patch picks 18.5 over 18.0; default deterministic iPhone skips iPad Pro and picks iPhone 15 (alphabetical before iPhone 16).
+        let fallback = try #require(selector.select(for: .iOS(18), in: catalog))
+        #expect(fallback.runtime.version == OSVersion(major: 18, minor: 5, patch: 0))
+        #expect(fallback.device.udid == "UDID-185-IPHONE15")
+
+        // 2. preferredDevices overrides alphabetical fallback.
+        let preferred = try #require(
+            selector.select(for: .iOS(18), in: catalog, preferredDevices: ["iPhone 17", "iPhone 16"])
+        )
+        #expect(preferred.device.udid == "UDID-185-IPHONE16")
+
+        // 3. requestedDevice takes highest precedence over preferredDevices.
+        let requested = try #require(
+            selector.select(
+                for: .iOS(18),
+                in: catalog,
+                requestedDevice: "iPhone 15",
+                preferredDevices: ["iPhone 16"]
+            )
+        )
+        #expect(requested.device.udid == "UDID-185-IPHONE15")
+    }
+}

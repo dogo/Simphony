@@ -1,5 +1,5 @@
 {
-  "originHash" : "ad306ebdfa3cf9e12c65bb652f2ff1e311ea4832739afed5f8d39bfa70ffa52b",
+  "originHash" : "2465b43748ca1dffbfde7b68498837c70c78b890891136c0d0a59ee29aacf2fb",
   "pins" : [
     {
       "identity" : "aexml",
@@ -29,6 +29,15 @@
       }
     },
     {
+      "identity" : "swift-argument-parser",
+      "kind" : "remoteSourceControl",
+      "location" : "https://github.com/apple/swift-argument-parser.git",
+      "state" : {
+        "revision" : "6a52f3251125d74daf04fcbd5e6f08a75d074382",
+        "version" : "1.8.2"
+      }
+    },
+    {
       "identity" : "swift-syntax",
       "kind" : "remoteSourceControl",
       "location" : "https://github.com/swiftlang/swift-syntax.git",
@@ -53,6 +62,15 @@
       "state" : {
         "revision" : "a97494b14b5ba3184b48c050d034c7534356e0ae",
         "version" : "9.17.8"
+      }
+    },
+    {
+      "identity" : "yams",
+      "kind" : "remoteSourceControl",
+      "location" : "https://github.com/jpsim/Yams.git",
+      "state" : {
+        "revision" : "ec58c1dfc0eed69642d2a68458449e72edcdcabf",
+        "version" : "6.4.1"
       }
     }
   ],

@@ -1,14 +1,15 @@
-import SimphonyCore
-import SimphonyModel
+import ArgumentParser
 
 @main
-struct SimphonyCLI {
-    static func main() {
-        let planner = SimphonyPlanner()
-        let constraint = planner.effectiveConstraint(for: [
-            RuntimeConstraint(.iOS(17), .iOS(27)),
-            RuntimeConstraint(.iOS(27, 3)),
-        ])
-        print("Simphony CLI v0.1.0-poc1 (\(constraint?.description ?? "unconstrained"))")
-    }
+struct SimphonyCLI: AsyncParsableCommand {
+    static let configuration = CommandConfiguration(
+        commandName: "simphony",
+        abstract: "Orchestrate your Swift Testing tests across Apple simulator runtimes.",
+        version: "0.1.0",
+        subcommands: [
+            TestCommand.self,
+            PlanCommand.self,
+            DoctorCommand.self,
+        ]
+    )
 }
