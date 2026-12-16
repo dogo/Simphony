@@ -1,0 +1,12 @@
+.DS_Store
+/.build
+/.swiftpm
+/DerivedData
+/.simphony
+*.xcresult
+**/xcuserdata/
+**/*.xcuserdatad/
+Fixtures/TuistProject/TuistFixture.xcodeproj/
+Fixtures/TuistProject/TuistFixture.xcworkspace/
+Fixtures/TuistProject/Derived/
+Fixtures/TuistProject/.tuist-bin/

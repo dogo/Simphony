@@ -1,0 +1,318 @@
+// !$*UTF8*$!
+{
+	archiveVersion = 1;
+	classes = {
+	};
+	objectVersion = 56;
+	objects = {
+
+/* Begin PBXBuildFile section */
+		A10000010000000000000001 /* RuntimeTraitFixtureTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10000030000000000000001 /* RuntimeTraitFixtureTests.swift */; };
+		A10000020000000000000001 /* Simphony in Frameworks */ = {isa = PBXBuildFile; productRef = A10000110000000000000001 /* Simphony */; };
+		B10000010000000000000001 /* ExtraTargetTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000030000000000000001 /* ExtraTargetTests.swift */; };
+		B10000020000000000000001 /* Simphony in Frameworks */ = {isa = PBXBuildFile; productRef = B10000110000000000000001 /* Simphony */; };
+/* End PBXBuildFile section */
+
+/* Begin PBXFileReference section */
+		A10000030000000000000001 /* RuntimeTraitFixtureTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RuntimeTraitFixtureTests.swift; sourceTree = "<group>"; };
+		A10000040000000000000001 /* PoC1FixtureTests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = PoC1FixtureTests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
+		B10000030000000000000001 /* ExtraTargetTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ExtraTargetTests.swift; sourceTree = "<group>"; };
+		B10000040000000000000001 /* PoC1FixtureExtraTests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = PoC1FixtureExtraTests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
+/* End PBXFileReference section */
+
+/* Begin PBXFrameworksBuildPhase section */
+		A10000050000000000000001 /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				A10000020000000000000001 /* Simphony in Frameworks */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		B10000050000000000000001 /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				B10000020000000000000001 /* Simphony in Frameworks */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXFrameworksBuildPhase section */
+
+/* Begin PBXGroup section */
+		A10000060000000000000001 = {
+			isa = PBXGroup;
+			children = (
+				A10000070000000000000001 /* PoC1FixtureTests */,
+				B10000070000000000000001 /* PoC1FixtureExtraTests */,
+				A10000080000000000000001 /* Products */,
+			);
+			sourceTree = "<group>";
+		};
+		A10000070000000000000001 /* PoC1FixtureTests */ = {
+			isa = PBXGroup;
+			children = (
+				A10000030000000000000001 /* RuntimeTraitFixtureTests.swift */,
+			);
+			path = PoC1FixtureTests;
+			sourceTree = "<group>";
+		};
+		B10000070000000000000001 /* PoC1FixtureExtraTests */ = {
+			isa = PBXGroup;
+			children = (
+				B10000030000000000000001 /* ExtraTargetTests.swift */,
+			);
+			path = PoC1FixtureExtraTests;
+			sourceTree = "<group>";
+		};
+		A10000080000000000000001 /* Products */ = {
+			isa = PBXGroup;
+			children = (
+				A10000040000000000000001 /* PoC1FixtureTests.xctest */,
+				B10000040000000000000001 /* PoC1FixtureExtraTests.xctest */,
+			);
+			name = Products;
+			sourceTree = "<group>";
+		};
+/* End PBXGroup section */
+
+/* Begin PBXNativeTarget section */
+		A10000090000000000000001 /* PoC1FixtureTests */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = A10000130000000000000001 /* Build configuration list for PBXNativeTarget "PoC1FixtureTests" */;
+			buildPhases = (
+				A100000A0000000000000001 /* Sources */,
+				A10000050000000000000001 /* Frameworks */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+			);
+			name = PoC1FixtureTests;
+			packageProductDependencies = (
+				A10000110000000000000001 /* Simphony */,
+			);
+			productName = PoC1FixtureTests;
+			productReference = A10000040000000000000001 /* PoC1FixtureTests.xctest */;
+			productType = "com.apple.product-type.bundle.unit-test";
+		};
+		B10000090000000000000001 /* PoC1FixtureExtraTests */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = B10000130000000000000001 /* Build configuration list for PBXNativeTarget "PoC1FixtureExtraTests" */;
+			buildPhases = (
+				B100000A0000000000000001 /* Sources */,
+				B10000050000000000000001 /* Frameworks */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+			);
+			name = PoC1FixtureExtraTests;
+			packageProductDependencies = (
+				B10000110000000000000001 /* Simphony */,
+			);
+			productName = PoC1FixtureExtraTests;
+			productReference = B10000040000000000000001 /* PoC1FixtureExtraTests.xctest */;
+			productType = "com.apple.product-type.bundle.unit-test";
+		};
+/* End PBXNativeTarget section */
+
+/* Begin PBXProject section */
+		A100000B0000000000000001 /* Project object */ = {
+			isa = PBXProject;
+			attributes = {
+				BuildIndependentTargetsInParallel = 1;
+				LastSwiftUpdateCheck = 1600;
+				LastUpgradeCheck = 1600;
+			};
+			buildConfigurationList = A10000120000000000000001 /* Build configuration list for PBXProject "PoC1Fixture" */;
+			compatibilityVersion = "Xcode 14.0";
+			developmentRegion = en;
+			hasScannedForEncodings = 0;
+			knownRegions = (
+				en,
+				Base,
+			);
+			mainGroup = A10000060000000000000001;
+			packageReferences = (
+				A10000100000000000000001 /* XCLocalSwiftPackageReference "../.." */,
+			);
+			productRefGroup = A10000080000000000000001 /* Products */;
+			projectDirPath = "";
+			projectRoot = "";
+			targets = (
+				A10000090000000000000001 /* PoC1FixtureTests */,
+				B10000090000000000000001 /* PoC1FixtureExtraTests */,
+			);
+		};
+/* End PBXProject section */
+
+/* Begin PBXSourcesBuildPhase section */
+		A100000A0000000000000001 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				A10000010000000000000001 /* RuntimeTraitFixtureTests.swift in Sources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		B100000A0000000000000001 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				B10000010000000000000001 /* ExtraTargetTests.swift in Sources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXSourcesBuildPhase section */
+
+/* Begin XCBuildConfiguration section */
+		A10000140000000000000001 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ALWAYS_SEARCH_USER_PATHS = NO;
+				CLANG_ENABLE_MODULES = YES;
+				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
+				ONLY_ACTIVE_ARCH = YES;
+				SDKROOT = iphoneos;
+				SWIFT_OPTIMIZATION_LEVEL = "-Onone";
+				SWIFT_STRICT_CONCURRENCY = complete;
+				SWIFT_VERSION = 6.0;
+			};
+			name = Debug;
+		};
+		A10000150000000000000001 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ALWAYS_SEARCH_USER_PATHS = NO;
+				CLANG_ENABLE_MODULES = YES;
+				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
+				SDKROOT = iphoneos;
+				SWIFT_STRICT_CONCURRENCY = complete;
+				SWIFT_VERSION = 6.0;
+			};
+			name = Release;
+		};
+		A10000160000000000000001 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				CODE_SIGN_IDENTITY = "-";
+				CODE_SIGN_STYLE = Automatic;
+				GENERATE_INFOPLIST_FILE = YES;
+				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
+				PRODUCT_BUNDLE_IDENTIFIER = dev.simphony.PoC1FixtureTests;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SDKROOT = iphoneos;
+				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
+				SWIFT_EMIT_LOC_STRINGS = NO;
+				SWIFT_VERSION = 6.0;
+				TARGETED_DEVICE_FAMILY = "1,2";
+			};
+			name = Debug;
+		};
+		A10000170000000000000001 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				CODE_SIGN_IDENTITY = "-";
+				CODE_SIGN_STYLE = Automatic;
+				GENERATE_INFOPLIST_FILE = YES;
+				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
+				PRODUCT_BUNDLE_IDENTIFIER = dev.simphony.PoC1FixtureTests;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SDKROOT = iphoneos;
+				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
+				SWIFT_EMIT_LOC_STRINGS = NO;
+				SWIFT_VERSION = 6.0;
+				TARGETED_DEVICE_FAMILY = "1,2";
+			};
+			name = Release;
+		};
+		B10000160000000000000001 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				CODE_SIGN_IDENTITY = "-";
+				CODE_SIGN_STYLE = Automatic;
+				GENERATE_INFOPLIST_FILE = YES;
+				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
+				PRODUCT_BUNDLE_IDENTIFIER = dev.simphony.PoC1FixtureExtraTests;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SDKROOT = iphoneos;
+				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
+				SWIFT_EMIT_LOC_STRINGS = NO;
+				SWIFT_VERSION = 6.0;
+				TARGETED_DEVICE_FAMILY = "1,2";
+			};
+			name = Debug;
+		};
+		B10000170000000000000001 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				CODE_SIGN_IDENTITY = "-";
+				CODE_SIGN_STYLE = Automatic;
+				GENERATE_INFOPLIST_FILE = YES;
+				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
+				PRODUCT_BUNDLE_IDENTIFIER = dev.simphony.PoC1FixtureExtraTests;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SDKROOT = iphoneos;
+				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
+				SWIFT_EMIT_LOC_STRINGS = NO;
+				SWIFT_VERSION = 6.0;
+				TARGETED_DEVICE_FAMILY = "1,2";
+			};
+			name = Release;
+		};
+/* End XCBuildConfiguration section */
+
+/* Begin XCConfigurationList section */
+		A10000120000000000000001 /* Build configuration list for PBXProject "PoC1Fixture" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				A10000140000000000000001 /* Debug */,
+				A10000150000000000000001 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Debug;
+		};
+		A10000130000000000000001 /* Build configuration list for PBXNativeTarget "PoC1FixtureTests" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				A10000160000000000000001 /* Debug */,
+				A10000170000000000000001 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Debug;
+		};
+		B10000130000000000000001 /* Build configuration list for PBXNativeTarget "PoC1FixtureExtraTests" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				B10000160000000000000001 /* Debug */,
+				B10000170000000000000001 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Debug;
+		};
+/* End XCConfigurationList section */
+
+/* Begin XCLocalSwiftPackageReference section */
+		A10000100000000000000001 /* XCLocalSwiftPackageReference "../.." */ = {
+			isa = XCLocalSwiftPackageReference;
+			relativePath = ../..;
+		};
+/* End XCLocalSwiftPackageReference section */
+
+/* Begin XCSwiftPackageProductDependency section */
+		A10000110000000000000001 /* Simphony */ = {
+			isa = XCSwiftPackageProductDependency;
+			package = A10000100000000000000001 /* XCLocalSwiftPackageReference "../.." */;
+			productName = Simphony;
+		};
+		B10000110000000000000001 /* Simphony */ = {
+			isa = XCSwiftPackageProductDependency;
+			package = A10000100000000000000001 /* XCLocalSwiftPackageReference "../.." */;
+			productName = Simphony;
+		};
+/* End XCSwiftPackageProductDependency section */
+
+	};
+	rootObject = A100000B0000000000000001 /* Project object */;
+}
