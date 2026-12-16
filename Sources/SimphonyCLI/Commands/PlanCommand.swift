@@ -42,7 +42,9 @@ struct PlanCommand: AsyncParsableCommand {
 
             if json {
                 let jsonData = try plan.encodePrettyJSON()
-                print(String(decoding: jsonData, as: UTF8.self))
+                if let output = String(bytes: jsonData, encoding: .utf8) {
+                    print(output)
+                }
             } else {
                 print(PlanMatrixFormatter().format(plan))
             }

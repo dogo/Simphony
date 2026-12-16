@@ -213,15 +213,15 @@ public struct ProjectResolver: Sendable {
     ) -> URL? {
         switch location {
         case let .absolute(path):
-            return URL(fileURLWithPath: path)
+            URL(fileURLWithPath: path)
         case let .group(path):
-            return path.isEmpty ? currentBaseDir : currentBaseDir.appendingPathComponent(path)
+            path.isEmpty ? currentBaseDir : currentBaseDir.appendingPathComponent(path)
         case let .container(path):
-            return path.isEmpty ? workspaceDir : workspaceDir.appendingPathComponent(path)
+            path.isEmpty ? workspaceDir : workspaceDir.appendingPathComponent(path)
         case let .current(path):
-            return path.isEmpty ? workspaceDir : workspaceDir.appendingPathComponent(path)
+            path.isEmpty ? workspaceDir : workspaceDir.appendingPathComponent(path)
         case .developer, .other:
-            return nil
+            nil
         }
     }
 
@@ -249,7 +249,7 @@ public struct ProjectResolver: Sendable {
                 .path
             searchedPaths.append(sharedSchemePath)
             if fileManager.fileExists(atPath: sharedSchemePath) {
-                return (try XCScheme(pathString: sharedSchemePath), containerPath)
+                return try (XCScheme(pathString: sharedSchemePath), containerPath)
             }
         }
 
@@ -267,7 +267,7 @@ public struct ProjectResolver: Sendable {
                     .path
                 searchedPaths.append(userSchemePath)
                 if fileManager.fileExists(atPath: userSchemePath) {
-                    return (try XCScheme(pathString: userSchemePath), containerPath)
+                    return try (XCScheme(pathString: userSchemePath), containerPath)
                 }
             }
         }
@@ -334,11 +334,10 @@ public struct ProjectResolver: Sendable {
         container: ProjectContainer,
         diagnostics: inout [DiscoveryDiagnostic]
     ) -> [TargetReference]? {
-        let stripped: String
-        if reference.hasPrefix("container:") {
-            stripped = String(reference.dropFirst("container:".count))
+        let stripped: String = if reference.hasPrefix("container:") {
+            String(reference.dropFirst("container:".count))
         } else {
-            stripped = reference
+            reference
         }
 
         let candidateDirs = [
@@ -389,11 +388,10 @@ public struct ProjectResolver: Sendable {
         container: ProjectContainer,
         knownProjectPaths: [String]
     ) -> String? {
-        let relativePath: String
-        if referencedContainer.hasPrefix("container:") {
-            relativePath = String(referencedContainer.dropFirst("container:".count))
+        let relativePath: String = if referencedContainer.hasPrefix("container:") {
+            String(referencedContainer.dropFirst("container:".count))
         } else {
-            relativePath = referencedContainer
+            referencedContainer
         }
 
         if relativePath.hasPrefix("/") {
@@ -571,11 +569,6 @@ public struct ProjectResolver: Sendable {
         if excludedSet.contains(relativePath) {
             return true
         }
-        for excluded in excludedSet {
-            if relativePath.hasPrefix(excluded + "/") {
-                return true
-            }
-        }
-        return false
+        return excludedSet.contains { relativePath.hasPrefix($0 + "/") }
     }
 }

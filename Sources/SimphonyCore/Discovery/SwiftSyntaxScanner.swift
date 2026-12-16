@@ -45,9 +45,9 @@ public struct ScannedTest: Sendable, Hashable {
         self.suitePath = suitePath
         self.functionSignature = functionSignature
         if suitePath.isEmpty {
-            self.canonicalIdentifier = "\(targetName)/\(functionSignature)"
+            canonicalIdentifier = "\(targetName)/\(functionSignature)"
         } else {
-            self.canonicalIdentifier = "\(targetName)/\(suitePath.joined(separator: "/"))/\(functionSignature)"
+            canonicalIdentifier = "\(targetName)/\(suitePath.joined(separator: "/"))/\(functionSignature)"
         }
         self.isParameterized = isParameterized
         self.constraints = constraints
@@ -439,7 +439,7 @@ private final class TestSyntaxVisitor: SyntaxVisitor {
         }
 
         let args = Array(call.arguments)
-        guard (1...3).contains(args.count) else {
+        guard (1 ... 3).contains(args.count) else {
             diagnostics.append(
                 DiscoveryDiagnostic(
                     severity: .error,

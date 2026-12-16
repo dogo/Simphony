@@ -1,0 +1,31 @@
+included:
+  - Sources
+  - Tests
+  - Fixtures
+
+excluded:
+  - .build
+  - .simphony
+  - Fixtures/TuistProject/TuistFixture.xcodeproj
+  - Fixtures/TuistProject/TuistFixture.xcworkspace
+  - Fixtures/TuistProject/Derived
+
+disabled_rules:
+  - line_length
+  - file_length
+  - type_body_length
+  - function_body_length
+  - cyclomatic_complexity
+  - function_parameter_count
+  - nesting
+  - identifier_name
+  - trailing_comma
+  - opening_brace
+
+opt_in_rules:
+  - empty_count
+  - empty_string
+  - force_unwrapping
+  - sorted_imports
+
+reporter: xcode

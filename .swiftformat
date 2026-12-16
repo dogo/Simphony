@@ -1,0 +1,8 @@
+--swiftversion 6.0
+--indent 4
+--trimwhitespace always
+--stripunusedargs closure-only
+--self remove
+--importgrouping testable-bottom
+--disable blankLinesAtEndOfScope,wrapMultilineStatementBraces
+--exclude .build,.simphony,Fixtures/TuistProject/TuistFixture.xcodeproj,Fixtures/TuistProject/TuistFixture.xcworkspace,Fixtures/TuistProject/Derived

@@ -142,11 +142,10 @@ public struct ExecutionPlanner: Sendable {
                         seenRuntimeIDs.insert(implicitDefaultSimulator.runtime.identifier)
                         scheduledDestinations.append(implicitDefaultSimulator)
                     } else {
-                        let label: String
-                        if configuration.runtimeFilters.isEmpty {
-                            label = "iOS (default)"
+                        let label: String = if configuration.runtimeFilters.isEmpty {
+                            "iOS (default)"
                         } else {
-                            label = configuration.runtimeFilters.map(\.description).joined(separator: ", ")
+                            configuration.runtimeFilters.map(\.description).joined(separator: ", ")
                         }
                         missingConstraints.append(label)
                         missingByConstraint[label, default: []].insert(test.identifier)
@@ -161,15 +160,14 @@ public struct ExecutionPlanner: Sendable {
                 groupAccumulator[key] = existing
             }
 
-            let status: PlannedTestStatus
-            if !scheduledDestinations.isEmpty && missingConstraints.isEmpty {
-                status = .scheduled
+            let status: PlannedTestStatus = if !scheduledDestinations.isEmpty && missingConstraints.isEmpty {
+                .scheduled
             } else if !scheduledDestinations.isEmpty && !missingConstraints.isEmpty {
-                status = .partiallyScheduled
+                .partiallyScheduled
             } else if !missingConstraints.isEmpty {
-                status = .missingRuntime
+                .missingRuntime
             } else {
-                status = .filteredOut
+                .filteredOut
             }
 
             if !scheduledDestinations.isEmpty || !missingConstraints.isEmpty {
@@ -195,7 +193,7 @@ public struct ExecutionPlanner: Sendable {
             )
         }
 
-        if totalScheduledOrMissing == 0 && !discovery.hasErrors {
+        if totalScheduledOrMissing == 0, !discovery.hasErrors {
             throw ConfigurationError.emptySelectionAfterFilters
         }
 
@@ -247,11 +245,15 @@ public struct ExecutionPlanner: Sendable {
         tests.filter { test in
             if !onlyTesting.isEmpty {
                 let matched = onlyTesting.contains { matchesFilter(identifier: test.identifier, filter: $0) }
-                if !matched { return false }
+                if !matched {
+                    return false
+                }
             }
             if !skipTesting.isEmpty {
                 let excluded = skipTesting.contains { matchesFilter(identifier: test.identifier, filter: $0) }
-                if excluded { return false }
+                if excluded {
+                    return false
+                }
             }
             return true
         }

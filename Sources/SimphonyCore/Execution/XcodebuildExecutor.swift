@@ -85,7 +85,7 @@ public struct XcodebuildExecutor: Sendable {
             )
         }
 
-        if provisionalPlan.hasMissingRuntimes && configuration.missingRuntimePolicy == .fail {
+        if provisionalPlan.hasMissingRuntimes, configuration.missingRuntimePolicy == .fail {
             let errors = provisionalPlan.missingRequirements.map {
                 "Missing required runtime '\($0.requestedConstraint)' for \($0.testIdentifiers.count) test(s)."
             }
@@ -203,7 +203,7 @@ public struct XcodebuildExecutor: Sendable {
             )
         }
 
-        if validatedPlan.hasMissingRuntimes && configuration.missingRuntimePolicy == .fail {
+        if validatedPlan.hasMissingRuntimes, configuration.missingRuntimePolicy == .fail {
             let errors = validatedPlan.missingRequirements.map {
                 "Missing required runtime '\($0.requestedConstraint)' for \($0.testIdentifiers.count) test(s)."
             }
@@ -291,7 +291,9 @@ public struct XcodebuildExecutor: Sendable {
             tests: allRecords.sorted { lhs, rhs in
                 let lhsRuntime = lhs.effectiveRuntime?.description ?? ""
                 let rhsRuntime = rhs.effectiveRuntime?.description ?? ""
-                if lhsRuntime != rhsRuntime { return lhsRuntime < rhsRuntime }
+                if lhsRuntime != rhsRuntime {
+                    return lhsRuntime < rhsRuntime
+                }
                 return lhs.identifier < rhs.identifier
             },
             missingRequirements: validatedPlan.missingRequirements,
@@ -411,10 +413,9 @@ public struct XcodebuildExecutor: Sendable {
             try writeCombinedLog(testOutput, to: logURL)
 
             // Fallback: if reusing a build failed to even produce an xcresult, retry with an isolated build for this runtime.
-            if testOutput.exitCode != 0
-                && !fileManager.fileExists(atPath: xcresultURL.path)
-                && configuration.reuseBuild
-            {
+            if testOutput.exitCode != 0,
+               !fileManager.fileExists(atPath: xcresultURL.path),
+               configuration.reuseBuild {
                 let fallbackDD = tmpDir.appendingPathComponent("DerivedData-fallback-\(slug)", isDirectory: true)
                 let fallbackBuildLog = logsDir.appendingPathComponent("build-\(slug).log")
                 let fallbackBuildArgs = XcodebuildCommandBuilder.buildForTestingArguments(
@@ -548,7 +549,7 @@ public struct XcodebuildExecutor: Sendable {
                 }
             }
 
-            if testOutput.exitCode != 0 && failed == 0 {
+            if testOutput.exitCode != 0, failed == 0 {
                 errors.append("xcodebuild exited with code \(testOutput.exitCode) on \(group.runtimeName) with no recorded test failures. See \(logURL.path).")
                 exitCodes.append(.executionFailure)
             }
@@ -656,7 +657,7 @@ public struct XcodebuildExecutor: Sendable {
             var results: [T] = []
             results.reserveCapacity(groups.count)
             for group in groups {
-                results.append(await operation(group))
+                await results.append(operation(group))
             }
             return results
         }

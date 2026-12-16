@@ -15,17 +15,17 @@ public struct RuntimeEnvironment: Sendable, Hashable, Codable, CustomStringConve
 
     public static var current: RuntimeEnvironment? {
         #if os(iOS)
-        let osVersion = ProcessInfo.processInfo.operatingSystemVersion
-        return RuntimeEnvironment(
-            platform: .iOS,
-            version: OSVersion(
-                major: osVersion.majorVersion,
-                minor: osVersion.minorVersion,
-                patch: osVersion.patchVersion
+            let osVersion = ProcessInfo.processInfo.operatingSystemVersion
+            return RuntimeEnvironment(
+                platform: .iOS,
+                version: OSVersion(
+                    major: osVersion.majorVersion,
+                    minor: osVersion.minorVersion,
+                    patch: osVersion.patchVersion
+                )
             )
-        )
         #else
-        return nil
+            return nil
         #endif
     }
 }

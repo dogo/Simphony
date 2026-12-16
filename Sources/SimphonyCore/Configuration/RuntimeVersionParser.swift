@@ -22,7 +22,7 @@ public enum RuntimeVersionParser {
         }
 
         let parts = versionPart.split(separator: ".", omittingEmptySubsequences: false)
-        guard (1...3).contains(parts.count) else {
+        guard (1 ... 3).contains(parts.count) else {
             throw ConfigurationError.invalidRuntimeVersion(raw)
         }
 

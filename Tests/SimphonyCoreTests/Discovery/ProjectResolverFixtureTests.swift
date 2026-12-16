@@ -136,7 +136,9 @@ struct ProjectResolverFixtureTests {
         #expect {
             try resolver.resolve(container: .project("/nonexistent/Missing.xcodeproj"), scheme: "AppTests")
         } throws: { error in
-            if case DiscoveryError.containerNotFound = error { return true }
+            if case DiscoveryError.containerNotFound = error {
+                return true
+            }
             return false
         }
 
@@ -147,7 +149,7 @@ struct ProjectResolverFixtureTests {
         #expect {
             try resolver.resolve(container: .project(projectPath), scheme: "DoesNotExist")
         } throws: { error in
-            if case DiscoveryError.schemeNotFound(let scheme, _) = error {
+            if case let DiscoveryError.schemeNotFound(scheme, _) = error {
                 return scheme == "DoesNotExist"
             }
             return false

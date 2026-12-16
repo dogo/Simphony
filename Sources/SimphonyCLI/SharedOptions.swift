@@ -59,8 +59,8 @@ struct SharedExecutionOptions: ParsableArguments {
         let splitReports: [String]? = report.isEmpty
             ? nil
             : report
-                .flatMap { $0.split(separator: ",").map { String($0).trimmingCharacters(in: .whitespaces) } }
-                .filter { !$0.isEmpty }
+            .flatMap { $0.split(separator: ",").map { String($0).trimmingCharacters(in: .whitespaces) } }
+            .filter { !$0.isEmpty }
 
         return CLIConfigurationOverrides(
             projectPath: project,

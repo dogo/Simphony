@@ -1,0 +1,35 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  build-and-test:
+    runs-on: macos-15
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Swift version
+        run: swift --version
+
+      - name: Run Swift Package tests
+        run: swift test
+
+      - name: Build release CLI binary
+        run: swift build -c release --product simphony
+
+      - name: Verify CLI links without Testing framework
+        run: |
+          if otool -L .build/release/simphony | grep -qi testing; then
+            echo "ERROR: simphony CLI unexpectedly links Testing"
+            exit 1
+          fi
+          if nm -u .build/release/simphony | grep -qi testing; then
+            echo "ERROR: simphony CLI unexpectedly references Testing symbols"
+            exit 1
+          fi
+          .build/release/simphony --version

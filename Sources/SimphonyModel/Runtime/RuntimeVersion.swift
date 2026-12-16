@@ -24,7 +24,7 @@ public struct RuntimeVersion: Sendable, Hashable, Codable, CustomStringConvertib
     }
 
     public func matches(platform: RuntimePlatform, version: OSVersion) -> Bool {
-        guard self.platform == platform, self.major == version.major else {
+        guard self.platform == platform, major == version.major else {
             return false
         }
         if let minor, minor != version.minor {

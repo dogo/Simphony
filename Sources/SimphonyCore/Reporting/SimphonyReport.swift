@@ -148,7 +148,7 @@ public struct SimphonyReport: Sendable, Hashable, Codable {
         self.missingRequirements = missingRequirements
         self.errors = errors
 
-        self.totals = ReportTotals(
+        totals = ReportTotals(
             total: tests.count,
             passed: tests.filter { $0.status == .passed }.count,
             failed: tests.filter { $0.status == .failed }.count,

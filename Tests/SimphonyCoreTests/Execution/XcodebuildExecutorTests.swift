@@ -6,7 +6,9 @@ import Testing
 
 private struct StaticCatalogProvider: SimulatorCatalogProviding {
     let catalog: SimulatorCatalog
-    func loadCatalog() async throws -> SimulatorCatalog { catalog }
+    func loadCatalog() async throws -> SimulatorCatalog {
+        catalog
+    }
 }
 
 private final class RecordingMockProcessRunner: ProcessRunning {
@@ -138,8 +140,7 @@ struct XcodebuildExecutorTests {
         let runner = RecordingMockProcessRunner { _, args in
             if args.contains("-enumerate-tests"),
                let idx = args.firstIndex(of: "-test-enumeration-output-path"),
-               idx + 1 < args.count
-            {
+               idx + 1 < args.count {
                 try Data(enumJSON.utf8).write(to: URL(fileURLWithPath: args[idx + 1]))
                 return ProcessOutput(exitCode: 0, stdout: Data(), stderr: Data())
             }
@@ -248,15 +249,13 @@ struct XcodebuildExecutorTests {
             }
             if args.contains("-enumerate-tests"),
                let idx = args.firstIndex(of: "-test-enumeration-output-path"),
-               idx + 1 < args.count
-            {
+               idx + 1 < args.count {
                 try Data(enumJSON.utf8).write(to: URL(fileURLWithPath: args[idx + 1]))
                 return ProcessOutput(exitCode: 0, stdout: Data(), stderr: Data())
             }
             if args.first == "test-without-building",
                let idx = args.firstIndex(of: "-resultBundlePath"),
-               idx + 1 < args.count
-            {
+               idx + 1 < args.count {
                 try FileManager.default.createDirectory(
                     at: URL(fileURLWithPath: args[idx + 1]),
                     withIntermediateDirectories: true

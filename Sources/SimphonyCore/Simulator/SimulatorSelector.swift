@@ -17,7 +17,9 @@ public struct SimulatorSelector: Sendable {
         let matchingRuntimes = catalog.runtimes
             .filter { $0.isAvailable && constraint.matches(platform: $0.platform, version: $0.version) }
             .sorted { lhs, rhs in
-                if lhs.version != rhs.version { return lhs.version > rhs.version }
+                if lhs.version != rhs.version {
+                    return lhs.version > rhs.version
+                }
                 return lhs.identifier < rhs.identifier
             }
 
@@ -54,7 +56,9 @@ public struct SimulatorSelector: Sendable {
                 return true
             }
             .sorted { lhs, rhs in
-                if lhs.version != rhs.version { return lhs.version > rhs.version }
+                if lhs.version != rhs.version {
+                    return lhs.version > rhs.version
+                }
                 return lhs.identifier < rhs.identifier
             }
 
@@ -81,7 +85,9 @@ public struct SimulatorSelector: Sendable {
         let availableDevices = catalog.devices
             .filter { $0.isAvailable && $0.runtimeIdentifier == runtime.identifier }
             .sorted { lhs, rhs in
-                if lhs.name != rhs.name { return lhs.name < rhs.name }
+                if lhs.name != rhs.name {
+                    return lhs.name < rhs.name
+                }
                 return lhs.udid < rhs.udid
             }
 
@@ -89,10 +95,8 @@ public struct SimulatorSelector: Sendable {
             return nil
         }
 
-        if let requestedDevice {
-            if let exact = availableDevices.first(where: { $0.name == requestedDevice }) {
-                return exact
-            }
+        if let requestedDevice, let exact = availableDevices.first(where: { $0.name == requestedDevice }) {
+            return exact
         }
 
         for preferred in preferredDevices {

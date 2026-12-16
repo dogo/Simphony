@@ -27,7 +27,9 @@ public struct JUnitReportFormatter: Sendable {
         }
 
         let sortedKeys = grouped.keys.sorted { lhs, rhs in
-            if lhs.runtimeLabel != rhs.runtimeLabel { return lhs.runtimeLabel < rhs.runtimeLabel }
+            if lhs.runtimeLabel != rhs.runtimeLabel {
+                return lhs.runtimeLabel < rhs.runtimeLabel
+            }
             return lhs.target < rhs.target
         }
 
@@ -44,7 +46,7 @@ public struct JUnitReportFormatter: Sendable {
 
             for record in records {
                 let runtimeTag = record.effectiveRuntime.map { "iOS \($0)" } ?? "missing-runtime"
-                let className: String = if record.suite.isEmpty {
+                let className = if record.suite.isEmpty {
                     "\(record.target) [\(runtimeTag)]"
                 } else {
                     "\(record.target).\(record.suite.replacingOccurrences(of: "/", with: ".")) [\(runtimeTag)]"

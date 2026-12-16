@@ -29,7 +29,7 @@ public struct PlanMatrixFormatter: Sendable {
         let columnHeaders = runtimeColumns.map { "iOS \($0)" }
 
         let visibleEntries = plan.entries.filter { $0.status != .filteredOut }
-        if !visibleEntries.isEmpty && !runtimeColumns.isEmpty {
+        if !visibleEntries.isEmpty, !runtimeColumns.isEmpty {
             lines.append("")
             lines.append("Test Execution Matrix:")
 

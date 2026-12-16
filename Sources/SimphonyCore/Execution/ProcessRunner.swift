@@ -13,10 +13,14 @@ public struct ProcessOutput: Sendable, Hashable {
     }
 
     public var stdoutString: String {
+        // Lossy UTF-8 decoding is intentional for arbitrary subprocess stdout.
+        // swiftlint:disable:next optional_data_string_conversion
         String(decoding: stdout, as: UTF8.self)
     }
 
     public var stderrString: String {
+        // Lossy UTF-8 decoding is intentional for arbitrary subprocess stderr.
+        // swiftlint:disable:next optional_data_string_conversion
         String(decoding: stderr, as: UTF8.self)
     }
 }

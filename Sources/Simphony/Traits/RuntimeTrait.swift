@@ -7,15 +7,15 @@ public typealias RuntimeVersion = SimphonyModel.RuntimeVersion
 public typealias RuntimeEnvironment = SimphonyModel.RuntimeEnvironment
 public typealias RuntimeConstraint = SimphonyModel.RuntimeConstraint
 
-extension Trait where Self == ConditionTrait {
-    public static func runtime(
+public extension Trait where Self == ConditionTrait {
+    static func runtime(
         _ versions: RuntimeVersion...,
         sourceLocation: SourceLocation = #_sourceLocation
     ) -> Self {
         runtime(versions, sourceLocation: sourceLocation)
     }
 
-    public static func runtime(
+    static func runtime(
         _ versions: [RuntimeVersion],
         sourceLocation: SourceLocation = #_sourceLocation
     ) -> Self {

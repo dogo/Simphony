@@ -14,8 +14,12 @@ public struct OSVersion: Sendable, Hashable, Codable, Comparable, CustomStringCo
     }
 
     public static func < (lhs: OSVersion, rhs: OSVersion) -> Bool {
-        if lhs.major != rhs.major { return lhs.major < rhs.major }
-        if lhs.minor != rhs.minor { return lhs.minor < rhs.minor }
+        if lhs.major != rhs.major {
+            return lhs.major < rhs.major
+        }
+        if lhs.minor != rhs.minor {
+            return lhs.minor < rhs.minor
+        }
         return lhs.patch < rhs.patch
     }
 }

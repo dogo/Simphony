@@ -61,7 +61,7 @@ public struct TraitResolver: Sendable {
             var inheritedConstraints: [RuntimeConstraint] = []
 
             if !test.suitePath.isEmpty {
-                for depth in 1...test.suitePath.count {
+                for depth in 1 ... test.suitePath.count {
                     let prefix = Array(test.suitePath.prefix(depth))
                     let key = SuiteKey(targetName: test.targetName, suitePath: prefix)
                     if let constraints = suiteConstraintsByKey[key] {
@@ -76,7 +76,7 @@ public struct TraitResolver: Sendable {
             if allConstraints.isEmpty {
                 effectiveConstraint = nil
             } else if let intersected = RuntimeConstraint.intersect(allConstraints) {
-                if intersected.isEmpty && !test.hasInvalidRuntimeTrait {
+                if intersected.isEmpty, !test.hasInvalidRuntimeTrait {
                     let chainDescription = allConstraints
                         .map { "[\($0.description)]" }
                         .joined(separator: " AND ")

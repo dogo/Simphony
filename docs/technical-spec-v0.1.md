@@ -1,6 +1,6 @@
 # Simphony — Technical Specification v0.1
 
-**Status:** revision 2 — Milestones 1 through 5 implemented and validated end-to-end on Xcode 27.3 / Swift 6.4.4 (iOS 17.0 and iOS 27.3, including Tuist 4.220.0); ready for Milestone 6 (Integration & Release).
+**Status:** v0.1.0 complete — Milestones 1 through 6 implemented and validated on Xcode 27.3 / Swift 6.4.4 (iOS 17.0 and iOS 27.3, including Tuist 4.220.0).
 
 ## 1. Runtime Trait
 

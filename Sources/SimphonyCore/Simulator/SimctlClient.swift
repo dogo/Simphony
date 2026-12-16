@@ -123,7 +123,9 @@ public struct SimctlClient: SimulatorCatalogProviding {
         }
 
         return results.sorted {
-            if $0.version != $1.version { return $0.version < $1.version }
+            if $0.version != $1.version {
+                return $0.version < $1.version
+            }
             return $0.identifier < $1.identifier
         }
     }
@@ -156,7 +158,9 @@ public struct SimctlClient: SimulatorCatalogProviding {
             if $0.runtimeIdentifier != $1.runtimeIdentifier {
                 return $0.runtimeIdentifier < $1.runtimeIdentifier
             }
-            if $0.name != $1.name { return $0.name < $1.name }
+            if $0.name != $1.name {
+                return $0.name < $1.name
+            }
             return $0.udid < $1.udid
         }
     }
@@ -187,7 +191,7 @@ public struct SimctlClient: SimulatorCatalogProviding {
 
     private func parseOSVersion(_ raw: String) -> OSVersion? {
         let parts = raw.split(separator: ".", omittingEmptySubsequences: false)
-        guard (1...3).contains(parts.count) else {
+        guard (1 ... 3).contains(parts.count) else {
             return nil
         }
         var numbers: [Int] = []

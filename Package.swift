@@ -23,7 +23,7 @@ let package = Package(
         ),
     ],
     dependencies: [
-        .package(url: "https://github.com/swiftlang/swift-syntax.git", "600.0.0"..<"605.0.0"),
+        .package(url: "https://github.com/swiftlang/swift-syntax.git", "600.0.0" ..< "605.0.0"),
         .package(url: "https://github.com/tuist/XcodeProj.git", from: "9.9.0"),
         .package(url: "https://github.com/jpsim/Yams.git", from: "6.4.0"),
         .package(url: "https://github.com/apple/swift-argument-parser.git", from: "1.8.0"),
@@ -64,6 +64,10 @@ let package = Package(
         .testTarget(
             name: "SimphonyCoreTests",
             dependencies: ["SimphonyCore", "SimphonyModel"]
+        ),
+        .testTarget(
+            name: "SimphonyCLITests",
+            dependencies: ["SimphonyCore"]
         ),
     ],
     swiftLanguageModes: [.v6]

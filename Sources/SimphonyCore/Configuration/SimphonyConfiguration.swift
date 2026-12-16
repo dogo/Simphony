@@ -225,11 +225,10 @@ public struct ConfigurationLoader: Sendable {
             resolvedYAMLPath = FileManager.default.fileExists(atPath: defaultYAML) ? defaultYAML : nil
         }
 
-        let yamlString: String?
-        if let resolvedYAMLPath {
-            yamlString = try String(contentsOfFile: resolvedYAMLPath, encoding: .utf8)
+        let yamlString: String? = if let resolvedYAMLPath {
+            try String(contentsOfFile: resolvedYAMLPath, encoding: .utf8)
         } else {
-            yamlString = nil
+            nil
         }
 
         return try resolve(yamlString: yamlString, overrides: overrides)
@@ -257,10 +256,10 @@ public struct ConfigurationLoader: Sendable {
         }
 
         // Validate mutual exclusivity at CLI level and YAML level independently.
-        if overrides.projectPath != nil && overrides.workspacePath != nil {
+        if overrides.projectPath != nil, overrides.workspacePath != nil {
             throw ConfigurationError.mutuallyExclusiveProjectAndWorkspace
         }
-        if yamlDoc?.project?.project != nil && yamlDoc?.project?.workspace != nil {
+        if yamlDoc?.project?.project != nil, yamlDoc?.project?.workspace != nil {
             throw ConfigurationError.mutuallyExclusiveProjectAndWorkspace
         }
 
