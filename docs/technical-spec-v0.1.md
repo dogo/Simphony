@@ -257,7 +257,7 @@ Dependencies: `SimphonyModel` contains `Platform`, `RuntimeVersion`, constraints
 - [x] Constraint intersection works correctly.
 - [x] Minor and patch versions are respected.
 - [ ] Missing runtime produces the expected exit code.
-- [ ] Non-interpretable declarations produce explicit diagnostics.
+- [x] Non-interpretable declarations produce explicit diagnostics.
 - [ ] Test failures do not block other runtime groups.
 - [ ] Parallel runs do not share mutable artifacts.
 - [ ] Reports distinguish the same test across different runtimes.
@@ -267,16 +267,16 @@ Dependencies: `SimphonyModel` contains `Platform`, `RuntimeVersion`, constraints
 - [ ] Implicit default selects the latest compatible destination.
 - [ ] Runtimes excluded by `--runtime` filter do not trigger incomplete coverage.
 - [ ] Test failure combined with missing runtime under `skip` returns exit `1`.
-- [ ] Provisional plans are distinguishable from validated plans.
+- [x] Provisional plans are distinguishable from validated plans.
 
 ## 8. Risks and Required Proofs of Concept
 
 | Risk | Priority | Status |
 |---|---|---|
 | Custom Trait with skip and recursive inheritance via public APIs | Critical | Validated (PoC 1) |
-| Correlation across SwiftSyntax, Xcode inventory, and `-only-testing` | Critical | Validated (PoC 2 — Xcode/xcresult/Tuist); SwiftSyntax correlation in Milestone 2 |
+| Correlation across SwiftSyntax, Xcode inventory, and `-only-testing` | Critical | Validated (PoC 2 + Milestone 2) |
 | Build reuse across simulator runtimes | High | Validated (iOS 27.3 + iOS 17.0) |
-| Accurate discovery of source files belonging to test targets | High | Pending (Milestone 2 — `tuist/XcodeProj`) |
+| Accurate discovery of source files belonging to test targets | High | Validated (Milestone 2 — `tuist/XcodeProj` across `.xcodeproj`, `.xcworkspace`, and Tuist) |
 
 SwiftSyntax is the source of truth for declared constraints, not executable test existence; Xcode is the authoritative source of executable tests.
 

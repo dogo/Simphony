@@ -22,6 +22,10 @@ let package = Package(
             targets: ["SimphonyCLI"]
         ),
     ],
+    dependencies: [
+        .package(url: "https://github.com/swiftlang/swift-syntax.git", "600.0.0"..<"605.0.0"),
+        .package(url: "https://github.com/tuist/XcodeProj.git", from: "9.9.0"),
+    ],
     targets: [
         .target(
             name: "SimphonyModel"
@@ -32,7 +36,12 @@ let package = Package(
         ),
         .target(
             name: "SimphonyCore",
-            dependencies: ["SimphonyModel"]
+            dependencies: [
+                "SimphonyModel",
+                .product(name: "SwiftSyntax", package: "swift-syntax"),
+                .product(name: "SwiftParser", package: "swift-syntax"),
+                .product(name: "XcodeProj", package: "XcodeProj"),
+            ]
         ),
         .executableTarget(
             name: "SimphonyCLI",
@@ -45,6 +54,10 @@ let package = Package(
         .testTarget(
             name: "SimphonyTests",
             dependencies: ["Simphony"]
+        ),
+        .testTarget(
+            name: "SimphonyCoreTests",
+            dependencies: ["SimphonyCore", "SimphonyModel"]
         ),
     ],
     swiftLanguageModes: [.v6]
