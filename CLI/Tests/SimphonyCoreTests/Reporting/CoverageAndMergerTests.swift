@@ -487,4 +487,134 @@ struct CoverageAndMergerTests {
         #expect(covered == 2)
         #expect(logicLines.count == 2)
     }
+
+    @Test("Accumulates hits and target membership without overwriting when archive paths converge on the same canonical path")
+    func convergingArchivePathsAccumulateHitsAndMembership() throws {
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("simphony-converge-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let primaryDD = tempDir.appendingPathComponent("DerivedData", isDirectory: true)
+        let rebuildDD = tempDir.appendingPathComponent("DerivedData-fallback-ios-27.3", isDirectory: true)
+        let primaryFile = primaryDD.appendingPathComponent("Sources/Foo.swift")
+        let rebuildFile = rebuildDD.appendingPathComponent("Sources/Foo.swift")
+
+        try FileManager.default.createDirectory(at: primaryFile.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: rebuildFile.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try Data("func foo() {}\n".utf8).write(to: primaryFile)
+        try Data("func foo() {}\n".utf8).write(to: rebuildFile)
+
+        let primaryPath = primaryFile.standardizedFileURL.path
+        let rebuildPath = rebuildFile.standardizedFileURL.path
+
+        // Single archive containing BOTH canonical primary path and remappable rebuild path (with shared + exclusive hits).
+        let archive: [String: [LineCoverage]] = [
+            primaryPath: [
+                LineCoverage(line: 10, isExecutable: true, executionCount: 2),
+                LineCoverage(line: 11, isExecutable: true, executionCount: 0),
+                LineCoverage(line: 12, isExecutable: true, executionCount: 3),
+            ],
+            rebuildPath: [
+                LineCoverage(line: 10, isExecutable: true, executionCount: 0),
+                LineCoverage(line: 11, isExecutable: true, executionCount: 1),
+                LineCoverage(line: 12, isExecutable: true, executionCount: 4),
+            ],
+        ]
+        let membership: [String: Set<String>] = [
+            primaryPath: ["TargetA"],
+            rebuildPath: ["TargetB"],
+        ]
+
+        let normalized = CoverageCollector.normalizeRebuildDerivedDataPaths(
+            archive: archive,
+            targetMembership: membership,
+            runtimeDerivedDataPath: rebuildDD.path,
+            primaryDerivedDataPath: primaryDD.path
+        )
+
+        #expect(normalized.unverifiedPaths.isEmpty)
+        #expect(normalized.archive.count == 1)
+        let mergedLines = try #require(normalized.archive[primaryPath])
+        let countsByLine = Dictionary(uniqueKeysWithValues: mergedLines.map { ($0.line, $0.executionCount) })
+        #expect(countsByLine[10] == 2)
+        #expect(countsByLine[11] == 1)
+        #expect(countsByLine[12] == 7)
+        #expect(normalized.targetMembership[primaryPath] == ["TargetA", "TargetB"])
+
+        // Also verify parseArchiveJSON merges raw paths that standardize to the same canonical path.
+        let duplicateRawJSON = """
+        {
+          "/repo/Sources/Foo.swift": [
+            {"line": 10, "isExecutable": true, "executionCount": 1},
+            {"line": 11, "isExecutable": true, "executionCount": 0}
+          ],
+          "/repo/Sources/./Foo.swift": [
+            {"line": 10, "isExecutable": true, "executionCount": 2},
+            {"line": 11, "isExecutable": true, "executionCount": 1}
+          ]
+        }
+        """
+        let parsed = try CoverageCollector.parseArchiveJSON(Data(duplicateRawJSON.utf8))
+        #expect(parsed.count == 1)
+        let parsedLines = try #require(parsed["/repo/Sources/Foo.swift"])
+        let parsedCounts = Dictionary(uniqueKeysWithValues: parsedLines.map { ($0.line, $0.executionCount) })
+        #expect(parsedCounts[10] == 3)
+        #expect(parsedCounts[11] == 1)
+    }
+
+    @Test("Records collection error (exit 7 policy) and preserves diagnostic artifacts when rebuild source identity is unverified")
+    func unverifiedRebuildPathsTriggerCollectionError() async throws {
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("simphony-unverified-rebuild-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let primaryDD = tempDir.appendingPathComponent("DerivedData", isDirectory: true)
+        let rebuildDD = tempDir.appendingPathComponent("DerivedData-ios-17.0", isDirectory: true)
+        let unverifiedSource = rebuildDD.appendingPathComponent("Build/Intermediates.noindex/Generated.swift")
+        try FileManager.default.createDirectory(at: unverifiedSource.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try Data("let generated = 1\n".utf8).write(to: unverifiedSource)
+
+        let archiveJSON = """
+        {
+          "\(unverifiedSource.standardizedFileURL.path)": [
+            {"line": 1, "isExecutable": true, "executionCount": 1}
+          ]
+        }
+        """
+
+        let runner = StubProcessRunner { _, args in
+            if args.starts(with: ["xcresulttool", "get", "content-availability"]) {
+                return ProcessOutput(exitCode: 0, stdout: Data(#"{"hasCoverage":true,"hasTestResults":true}"#.utf8), stderr: Data())
+            }
+            if args.starts(with: ["xccov", "view", "--archive", "--json"]) {
+                return ProcessOutput(exitCode: 0, stdout: Data(archiveJSON.utf8), stderr: Data())
+            }
+            if args.starts(with: ["xccov", "view", "--report", "--json"]) {
+                return ProcessOutput(exitCode: 0, stdout: Data(#"{"targets":[]}"#.utf8), stderr: Data())
+            }
+            return ProcessOutput(exitCode: 1, stdout: Data(), stderr: Data())
+        }
+
+        let collector = CoverageCollector(processRunner: runner)
+        let result = try await collector.collect(
+            inputs: [
+                RuntimeCoverageInput(
+                    runtimeVersion: OSVersion(major: 17, minor: 0),
+                    runtimeName: "iOS 17.0",
+                    slug: "ios-17.0",
+                    xcresultPath: "/tmp/ios-17.0.xcresult",
+                    derivedDataPath: rebuildDD.path,
+                    usedIndependentRebuild: true
+                ),
+            ],
+            primaryDerivedDataPath: primaryDD.path,
+            coverageRuntimesDirectory: tempDir.appendingPathComponent("runtimes", isDirectory: true)
+        )
+
+        #expect(result.hasValidCoverage == true)
+        #expect(result.combined.isPartial == true)
+        #expect(result.combined.partialReasons.contains("unverified-rebuild-paths: iOS 17.0"))
+        #expect(result.hasCollectionErrors == true)
+        #expect(result.errors.contains { $0.contains("unverified") || $0.contains("DerivedData-scoped") })
+    }
 }

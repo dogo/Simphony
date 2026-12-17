@@ -236,8 +236,8 @@ public struct CoverageCollector: Sendable {
             if !normalized.unverifiedPaths.isEmpty {
                 incompleteRuntimes.append(input.runtimeName)
                 partialReasons.append("unverified-rebuild-paths: \(input.runtimeName)")
-                warnings.append(
-                    "Independent rebuild for \(input.runtimeName) produced \(normalized.unverifiedPaths.count) DerivedData-scoped source path(s) whose identity could not be verified against the primary build; combined coverage is marked partial."
+                errors.append(
+                    "Independent rebuild for \(input.runtimeName) produced \(normalized.unverifiedPaths.count) DerivedData-scoped source path(s) whose identity could not be verified against the primary build; combined coverage is partial."
                 )
             }
 
@@ -427,9 +427,10 @@ public struct CoverageCollector: Sendable {
         var remappedMembership: [String: Set<String>] = [:]
         var unverified: [String] = []
 
-        for (path, lines) in archive {
+        for path in archive.keys.sorted() {
+            let lines = archive[path] ?? []
             guard path.hasPrefix(normalizedRuntimeDD) else {
-                remappedArchive[path] = lines
+                remappedArchive[path] = Self.mergeLineEntries(remappedArchive[path] ?? [], lines)
                 if let targets = targetMembership[path] {
                     remappedMembership[path, default: []].formUnion(targets)
                 }
@@ -441,7 +442,10 @@ public struct CoverageCollector: Sendable {
                 let candidatePrimaryPath = URL(fileURLWithPath: normalizedPrimaryDD + relativeSubpath)
                     .standardizedFileURL.path
                 if Self.filesHaveIdenticalSHA256(path, candidatePrimaryPath) {
-                    remappedArchive[candidatePrimaryPath] = lines
+                    remappedArchive[candidatePrimaryPath] = Self.mergeLineEntries(
+                        remappedArchive[candidatePrimaryPath] ?? [],
+                        lines
+                    )
                     if let targets = targetMembership[path] {
                         remappedMembership[candidatePrimaryPath, default: []].formUnion(targets)
                     }
@@ -450,7 +454,7 @@ public struct CoverageCollector: Sendable {
             }
 
             unverified.append(path)
-            remappedArchive[path] = lines
+            remappedArchive[path] = Self.mergeLineEntries(remappedArchive[path] ?? [], lines)
             if let targets = targetMembership[path] {
                 remappedMembership[path, default: []].formUnion(targets)
             }
@@ -508,15 +512,17 @@ public struct CoverageCollector: Sendable {
 
         var result: [String: [LineCoverage]] = [:]
         result.reserveCapacity(decoded.count)
-        for (rawPath, rawLines) in decoded {
+        for rawPath in decoded.keys.sorted() {
+            let rawLines = decoded[rawPath] ?? []
             let canonicalPath = URL(fileURLWithPath: rawPath).standardizedFileURL.path
-            result[canonicalPath] = rawLines.map { raw in
+            let incoming = rawLines.map { raw in
                 LineCoverage(
                     line: raw.line,
                     isExecutable: raw.isExecutable,
                     executionCount: raw.isExecutable ? (raw.executionCount ?? 0) : 0
                 )
             }
+            result[canonicalPath] = Self.mergeLineEntries(result[canonicalPath] ?? [], incoming)
         }
         return result
     }
@@ -545,34 +551,35 @@ public struct CoverageCollector: Sendable {
     public static func mergeArchives(
         _ archives: [[String: [LineCoverage]]]
     ) -> [String: [LineCoverage]] {
-        var mergedByFile: [String: [Int: LineCoverage]] = [:]
-
+        var result: [String: [LineCoverage]] = [:]
         for archive in archives {
             for (path, lines) in archive {
-                var fileLines = mergedByFile[path] ?? [:]
-                for entry in lines {
-                    if let existing = fileLines[entry.line] {
-                        let isExecutable = existing.isExecutable || entry.isExecutable
-                        let count = isExecutable ? (existing.executionCount + entry.executionCount) : 0
-                        fileLines[entry.line] = LineCoverage(
-                            line: entry.line,
-                            isExecutable: isExecutable,
-                            executionCount: count
-                        )
-                    } else {
-                        fileLines[entry.line] = entry
-                    }
-                }
-                mergedByFile[path] = fileLines
+                result[path] = Self.mergeLineEntries(result[path] ?? [], lines)
             }
         }
-
-        var result: [String: [LineCoverage]] = [:]
-        result.reserveCapacity(mergedByFile.count)
-        for (path, lineMap) in mergedByFile {
-            result[path] = lineMap.values.sorted { $0.line < $1.line }
-        }
         return result
+    }
+
+    private static func mergeLineEntries(
+        _ existing: [LineCoverage],
+        _ incoming: [LineCoverage]
+    ) -> [LineCoverage] {
+        var byLine: [Int: LineCoverage] = [:]
+        byLine.reserveCapacity(max(existing.count, incoming.count))
+        for entry in existing + incoming {
+            if let current = byLine[entry.line] {
+                let isExecutable = current.isExecutable || entry.isExecutable
+                let count = isExecutable ? (current.executionCount + entry.executionCount) : 0
+                byLine[entry.line] = LineCoverage(
+                    line: entry.line,
+                    isExecutable: isExecutable,
+                    executionCount: count
+                )
+            } else {
+                byLine[entry.line] = entry
+            }
+        }
+        return byLine.values.sorted { $0.line < $1.line }
     }
 
     public static func buildFilesAndTargets(
