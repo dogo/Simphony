@@ -78,7 +78,7 @@ public struct SwiftSyntaxScanner: Sendable {
     public func scan(source: String, filePath: String, targetName: String) -> ScanResult {
         let partial = scanSingleFile(source: source, filePath: filePath, targetName: targetName)
         let indirectDiagnostics = resolveIndirectTraitDiagnostics(
-            indirectSymbols: partial.indirectRuntimeSymbols,
+            declarations: partial.declarations,
             referencedArguments: partial.referencedTraitArguments
         )
         return ScanResult(
@@ -92,7 +92,7 @@ public struct SwiftSyntaxScanner: Sendable {
         var allSuites: [ScannedSuite] = []
         var allTests: [ScannedTest] = []
         var allDiagnostics: [DiscoveryDiagnostic] = []
-        var allIndirectSymbols: Set<String> = []
+        var allDeclarations: [ScannedDeclaration] = []
         var allReferencedArguments: [ReferencedTraitArgument] = []
 
         for filePath in filePaths {
@@ -101,12 +101,12 @@ public struct SwiftSyntaxScanner: Sendable {
             allSuites.append(contentsOf: partial.suites)
             allTests.append(contentsOf: partial.tests)
             allDiagnostics.append(contentsOf: partial.diagnostics)
-            allIndirectSymbols.formUnion(partial.indirectRuntimeSymbols)
+            allDeclarations.append(contentsOf: partial.declarations)
             allReferencedArguments.append(contentsOf: partial.referencedTraitArguments)
         }
 
         let indirectDiagnostics = resolveIndirectTraitDiagnostics(
-            indirectSymbols: allIndirectSymbols,
+            declarations: allDeclarations,
             referencedArguments: allReferencedArguments
         )
 
@@ -121,7 +121,7 @@ public struct SwiftSyntaxScanner: Sendable {
         let suites: [ScannedSuite]
         let tests: [ScannedTest]
         let diagnostics: [DiscoveryDiagnostic]
-        let indirectRuntimeSymbols: Set<String>
+        let declarations: [ScannedDeclaration]
         let referencedTraitArguments: [ReferencedTraitArgument]
     }
 
@@ -138,38 +138,132 @@ public struct SwiftSyntaxScanner: Sendable {
             suites: visitor.suites,
             tests: visitor.tests,
             diagnostics: visitor.diagnostics,
-            indirectRuntimeSymbols: visitor.indirectRuntimeSymbols,
+            declarations: visitor.declarations,
             referencedTraitArguments: visitor.referencedTraitArguments
         )
     }
 
+    /// Propagates indirect `.runtime(...)` taint across declarations in the target until fixpoint,
+    /// respecting owner type paths and lexical scoping to avoid name-collision false positives.
+    ///
+    /// Note: Syntactic analysis covers declarations visible in the scanned target's Swift source files;
+    /// symbols imported from external modules remain covered at runtime by skip reconciliation.
     private func resolveIndirectTraitDiagnostics(
-        indirectSymbols: Set<String>,
+        declarations: [ScannedDeclaration],
         referencedArguments: [ReferencedTraitArgument]
     ) -> [DiscoveryDiagnostic] {
-        guard !indirectSymbols.isEmpty else {
+        guard !declarations.isEmpty, !referencedArguments.isEmpty else {
             return []
         }
+
+        let declaredIDs = Set(declarations.map(\.id))
+        var tainted = Set(declarations.filter(\.hasDirectRuntimeCall).map(\.id))
+
+        guard !tainted.isEmpty else {
+            return []
+        }
+
+        // Fixpoint propagation across transitive aliases and delegating helpers.
+        var changed = true
+        while changed {
+            changed = false
+            for decl in declarations where !tainted.contains(decl.id) {
+                let dependsOnTainted = decl.dependencies.contains { reference in
+                    resolveReference(reference, declaredIDs: declaredIDs, tainted: tainted) != nil
+                }
+                if dependsOnTainted {
+                    tainted.insert(decl.id)
+                    changed = true
+                }
+            }
+        }
+
         var results: [DiscoveryDiagnostic] = []
-        for reference in referencedArguments {
-            if let matched = reference.symbolNames.first(where: { indirectSymbols.contains($0) }) {
+        for argument in referencedArguments {
+            if let matchedID = argument.references.compactMap({
+                resolveReference($0, declaredIDs: declaredIDs, tainted: tainted)
+            }).first {
                 results.append(
                     DiscoveryDiagnostic(
                         severity: .error,
                         code: .indirectRuntimeTrait,
-                        message: "Indirect Simphony runtime trait '\(matched)' is not supported; write '.runtime(...)' directly on @Test or @Suite.",
-                        location: reference.location,
-                        scopeIdentifier: reference.scopeIdentifier
+                        message: "Indirect Simphony runtime trait '\(matchedID.displayName)' is not supported; write '.runtime(...)' directly on @Test or @Suite.",
+                        location: argument.location,
+                        scopeIdentifier: argument.scopeIdentifier
                     )
                 )
             }
         }
         return results
     }
+
+    private func resolveReference(
+        _ reference: TraitSymbolReference,
+        declaredIDs: Set<TraitSymbolID>,
+        tainted: Set<TraitSymbolID>
+    ) -> TraitSymbolID? {
+        switch reference {
+        case let .qualified(ownerPath, name, enclosingTypePath):
+            for depth in stride(from: enclosingTypePath.count, through: 0, by: -1) {
+                let prefix = Array(enclosingTypePath.prefix(depth))
+                let candidate = TraitSymbolID(ownerPath: prefix + ownerPath, name: name)
+                if declaredIDs.contains(candidate) {
+                    return tainted.contains(candidate) ? candidate : nil
+                }
+            }
+            return nil
+
+        case let .implicitMember(name):
+            let traitOwners: [[String]] = [
+                ["Trait"],
+                ["ConditionTrait"],
+                ["Testing", "Trait"],
+                ["Testing", "ConditionTrait"],
+            ]
+            for owner in traitOwners {
+                let candidate = TraitSymbolID(ownerPath: owner, name: name)
+                if tainted.contains(candidate) {
+                    return candidate
+                }
+            }
+            return nil
+
+        case let .unqualified(name, enclosingTypePath):
+            for depth in stride(from: enclosingTypePath.count, through: 0, by: -1) {
+                let scope = Array(enclosingTypePath.prefix(depth))
+                let candidate = TraitSymbolID(ownerPath: scope, name: name)
+                if declaredIDs.contains(candidate) {
+                    return tainted.contains(candidate) ? candidate : nil
+                }
+            }
+            return nil
+        }
+    }
+}
+
+private struct TraitSymbolID: Hashable, Sendable {
+    let ownerPath: [String]
+    let name: String
+
+    var displayName: String {
+        ownerPath.isEmpty ? name : "\(ownerPath.joined(separator: ".")).\(name)"
+    }
+}
+
+private enum TraitSymbolReference: Hashable, Sendable {
+    case unqualified(name: String, enclosingTypePath: [String])
+    case qualified(ownerPath: [String], name: String, enclosingTypePath: [String])
+    case implicitMember(name: String)
+}
+
+private struct ScannedDeclaration {
+    let id: TraitSymbolID
+    let hasDirectRuntimeCall: Bool
+    let dependencies: [TraitSymbolReference]
 }
 
 private struct ReferencedTraitArgument {
-    let symbolNames: [String]
+    let references: [TraitSymbolReference]
     let location: SourcePosition
     let scopeIdentifier: String
 }
@@ -190,22 +284,99 @@ private final class RuntimeCallFinder: SyntaxVisitor {
     }
 }
 
-private final class SymbolNameCollector: SyntaxVisitor {
-    var names: [String] = []
+private final class SymbolReferenceCollector: SyntaxVisitor {
+    private static let standardSwiftTestingTraits: Set<String> = [
+        "tags",
+        "disabled",
+        "enabled",
+        "bug",
+        "timeLimit",
+        "serialized",
+    ]
 
-    init() {
+    let enclosingTypePath: [String]
+    var references: [TraitSymbolReference] = []
+
+    init(enclosingTypePath: [String]) {
+        self.enclosingTypePath = enclosingTypePath
         super.init(viewMode: .sourceAccurate)
     }
 
-    override func visit(_ node: DeclReferenceExprSyntax) -> SyntaxVisitorContinueKind {
-        names.append(node.baseName.text)
+    override func visit(_ node: FunctionCallExprSyntax) -> SyntaxVisitorContinueKind {
+        if let member = node.calledExpression.as(MemberAccessExprSyntax.self),
+           isStandardSwiftTestingTraitAccess(member) {
+            // Skip standard Swift Testing trait arguments (e.g. `.tags(.supported)`) so tag or
+            // condition names matching a runtime helper never cause false positives.
+            return .skipChildren
+        }
         return .visitChildren
     }
 
     override func visit(_ node: MemberAccessExprSyntax) -> SyntaxVisitorContinueKind {
-        names.append(node.declName.baseName.text)
+        let memberName = node.declName.baseName.text
+        guard let base = node.base else {
+            references.append(.implicitMember(name: memberName))
+            return .skipChildren
+        }
+
+        if let baseChain = extractIdentifierChain(from: base) {
+            if baseChain.first == "Self" {
+                let resolvedOwner = enclosingTypePath + Array(baseChain.dropFirst())
+                references.append(
+                    .qualified(ownerPath: resolvedOwner, name: memberName, enclosingTypePath: [])
+                )
+            } else {
+                references.append(
+                    .qualified(ownerPath: baseChain, name: memberName, enclosingTypePath: enclosingTypePath)
+                )
+            }
+            return .skipChildren
+        }
+
         return .visitChildren
     }
+
+    override func visit(_ node: DeclReferenceExprSyntax) -> SyntaxVisitorContinueKind {
+        references.append(.unqualified(name: node.baseName.text, enclosingTypePath: enclosingTypePath))
+        return .skipChildren
+    }
+
+    private func isStandardSwiftTestingTraitAccess(_ member: MemberAccessExprSyntax) -> Bool {
+        let name = member.declName.baseName.text
+        guard Self.standardSwiftTestingTraits.contains(name) else {
+            return false
+        }
+        guard let base = member.base else {
+            return true
+        }
+        let baseName = base.trimmedDescription
+        return baseName == "Trait"
+            || baseName == "ConditionTrait"
+            || baseName == "Testing.Trait"
+            || baseName == "Testing.ConditionTrait"
+    }
+
+    private func extractIdentifierChain(from expr: ExprSyntax) -> [String]? {
+        if let declRef = expr.as(DeclReferenceExprSyntax.self) {
+            return [declRef.baseName.text]
+        }
+        if let member = expr.as(MemberAccessExprSyntax.self), let base = member.base {
+            guard let prefix = extractIdentifierChain(from: base) else {
+                return nil
+            }
+            return prefix + [member.declName.baseName.text]
+        }
+        return nil
+    }
+}
+
+private func collectSymbolReferences(
+    from node: some SyntaxProtocol,
+    enclosingTypePath: [String]
+) -> [TraitSymbolReference] {
+    let collector = SymbolReferenceCollector(enclosingTypePath: enclosingTypePath)
+    collector.walk(node)
+    return collector.references
 }
 
 private func isSimphonyRuntimeTraitCall(_ call: FunctionCallExprSyntax) -> Bool {
@@ -240,7 +411,7 @@ private final class TestSyntaxVisitor: SyntaxVisitor {
     var suites: [ScannedSuite] = []
     var tests: [ScannedTest] = []
     var diagnostics: [DiscoveryDiagnostic] = []
-    var indirectRuntimeSymbols: Set<String> = []
+    var declarations: [ScannedDeclaration] = []
     var referencedTraitArguments: [ReferencedTraitArgument] = []
 
     init(targetName: String, filePath: String, converter: SourceLocationConverter) {
@@ -320,19 +491,41 @@ private final class TestSyntaxVisitor: SyntaxVisitor {
 
     override func visit(_ node: VariableDeclSyntax) -> SyntaxVisitorContinueKind {
         for binding in node.bindings {
+            guard let ident = binding.pattern.as(IdentifierPatternSyntax.self) else {
+                continue
+            }
             let hasRuntimeCall = (binding.initializer.map { containsSimphonyRuntimeCall($0) } ?? false)
                 || (binding.accessorBlock.map { containsSimphonyRuntimeCall($0) } ?? false)
-            if hasRuntimeCall, let ident = binding.pattern.as(IdentifierPatternSyntax.self) {
-                indirectRuntimeSymbols.insert(ident.identifier.text)
+            var deps: [TraitSymbolReference] = []
+            if let initializer = binding.initializer {
+                deps.append(contentsOf: collectSymbolReferences(from: initializer, enclosingTypePath: typePathStack))
             }
+            if let accessor = binding.accessorBlock {
+                deps.append(contentsOf: collectSymbolReferences(from: accessor, enclosingTypePath: typePathStack))
+            }
+            declarations.append(
+                ScannedDeclaration(
+                    id: TraitSymbolID(ownerPath: typePathStack, name: ident.identifier.text),
+                    hasDirectRuntimeCall: hasRuntimeCall,
+                    dependencies: deps
+                )
+            )
         }
         return .skipChildren
     }
 
     override func visit(_ node: FunctionDeclSyntax) -> SyntaxVisitorContinueKind {
         guard let testAttr = findAttribute(named: "Test", in: node.attributes) else {
-            if let body = node.body, containsSimphonyRuntimeCall(body) {
-                indirectRuntimeSymbols.insert(node.name.text)
+            if let body = node.body {
+                let hasRuntimeCall = containsSimphonyRuntimeCall(body)
+                let deps = collectSymbolReferences(from: body, enclosingTypePath: typePathStack)
+                declarations.append(
+                    ScannedDeclaration(
+                        id: TraitSymbolID(ownerPath: typePathStack, name: node.name.text),
+                        hasDirectRuntimeCall: hasRuntimeCall,
+                        dependencies: deps
+                    )
+                )
             }
             return .skipChildren
         }
@@ -481,12 +674,11 @@ private final class TestSyntaxVisitor: SyntaxVisitor {
                 continue
             }
 
-            let collector = SymbolNameCollector()
-            collector.walk(arg.expression)
-            if !collector.names.isEmpty {
+            let references = collectSymbolReferences(from: arg.expression, enclosingTypePath: typePathStack)
+            if !references.isEmpty {
                 referencedTraitArguments.append(
                     ReferencedTraitArgument(
-                        symbolNames: collector.names,
+                        references: references,
                         location: position(of: Syntax(arg.expression)),
                         scopeIdentifier: scopeIdentifier
                     )
