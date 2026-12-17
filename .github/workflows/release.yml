@@ -35,15 +35,15 @@ jobs:
           TOOLCHAIN_KEY="$(printf '%s' "${SWIFT_INFO}" | shasum -a 256 | awk '{print substr($1, 1, 16)}')"
           echo "key=${TOOLCHAIN_KEY}" >> "${GITHUB_OUTPUT}"
 
-      - name: Cache SwiftPM build and packages
+      - name: Cache CLI compilation cache (CAS) and packages
         uses: actions/cache@v6
         with:
           path: |
-            CLI/.build
-            ~/Library/Caches/org.swift.swiftpm
-          key: cli-build-${{ runner.os }}-${{ runner.arch }}-${{ steps.swift.outputs.key }}-${{ hashFiles('Package.swift', 'CLI/Package.swift', 'CLI/Package.resolved') }}
+            DerivedData/cli/CompilationCache.noindex
+            DerivedData/cli-source-packages
+          key: cli-cas-${{ runner.os }}-${{ runner.arch }}-${{ steps.swift.outputs.key }}-${{ hashFiles('Package.swift', 'CLI/Package.swift', 'CLI/Package.resolved') }}
           restore-keys: |
-            cli-build-${{ runner.os }}-${{ runner.arch }}-${{ steps.swift.outputs.key }}-
+            cli-cas-${{ runner.os }}-${{ runner.arch }}-${{ steps.swift.outputs.key }}-
 
       - name: Record verified commit SHA and tag
         id: ref
@@ -59,7 +59,17 @@ jobs:
         run: swift test
 
       - name: Test Simphony CLI package
-        run: swift test --package-path CLI
+        working-directory: CLI
+        run: |
+          xcodebuild \
+            -scheme SimphonyCLI \
+            -destination 'platform=macOS' \
+            -derivedDataPath "${GITHUB_WORKSPACE}/DerivedData/cli" \
+            -clonedSourcePackagesDirPath "${GITHUB_WORKSPACE}/DerivedData/cli-source-packages" \
+            CLANG_COVERAGE_MAPPING=NO \
+            CLANG_ENABLE_CODE_COVERAGE=NO \
+            COMPILATION_CACHE_ENABLE_CACHING=YES \
+            test
 
   release:
     needs: verify
@@ -81,16 +91,16 @@ jobs:
           TOOLCHAIN_KEY="$(printf '%s' "${SWIFT_INFO}" | shasum -a 256 | awk '{print substr($1, 1, 16)}')"
           echo "key=${TOOLCHAIN_KEY}" >> "${GITHUB_OUTPUT}"
 
-      - name: Cache SwiftPM release build and packages
+      - name: Cache release CLI compilation cache (CAS) and packages
         uses: actions/cache@v6
         with:
           path: |
-            CLI/.build
-            ~/Library/Caches/org.swift.swiftpm
-          key: cli-release-${{ runner.os }}-${{ runner.arch }}-${{ steps.swift.outputs.key }}-${{ hashFiles('Package.swift', 'CLI/Package.swift', 'CLI/Package.resolved') }}
+            DerivedData/cli/CompilationCache.noindex
+            DerivedData/cli-source-packages
+          key: cli-release-cas-${{ runner.os }}-${{ runner.arch }}-${{ steps.swift.outputs.key }}-${{ hashFiles('Package.swift', 'CLI/Package.swift', 'CLI/Package.resolved') }}
           restore-keys: |
-            cli-release-${{ runner.os }}-${{ runner.arch }}-${{ steps.swift.outputs.key }}-
-            cli-build-${{ runner.os }}-${{ runner.arch }}-${{ steps.swift.outputs.key }}-
+            cli-release-cas-${{ runner.os }}-${{ runner.arch }}-${{ steps.swift.outputs.key }}-
+            cli-cas-${{ runner.os }}-${{ runner.arch }}-${{ steps.swift.outputs.key }}-
 
       - name: Build and package universal + per-arch macOS archives
         run: ./scripts/package-release.sh "${{ needs.verify.outputs.version }}" --output dist --arch-mode universal

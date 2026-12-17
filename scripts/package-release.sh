@@ -44,20 +44,35 @@ done
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 DIST_DIR="${REPO_ROOT}/${OUTPUT_DIR}"
 STAGE_ROOT="${DIST_DIR}/staging"
+DERIVED_DATA_PATH="${SIMPHONY_RELEASE_DERIVED_DATA:-${REPO_ROOT}/DerivedData/cli}"
+SOURCE_PACKAGES_PATH="${SIMPHONY_RELEASE_SOURCE_PACKAGES:-${REPO_ROOT}/DerivedData/cli-source-packages}"
 rm -rf "${STAGE_ROOT}"
 mkdir -p "${DIST_DIR}" "${STAGE_ROOT}"
 
 verify_binary() {
   local bin_path="$1"
   local label="$2"
+  local expected_archs="$3"
 
   echo "==> Verifying ${label} binary (${bin_path})"
+  local actual_archs
+  actual_archs="$(lipo -archs "${bin_path}" | tr ' ' '\n' | sort | xargs)"
+  local normalized_expected
+  normalized_expected="$(printf '%s\n' "${expected_archs}" | tr ' ' '\n' | sort | xargs)"
+  if [[ "${actual_archs}" != "${normalized_expected}" ]]; then
+    echo "ERROR: ${label} binary architectures '${actual_archs}' do not match expected '${normalized_expected}'" >&2
+    exit 1
+  fi
   if otool -L "${bin_path}" | grep -qi testing; then
     echo "ERROR: ${label} binary unexpectedly links Testing framework" >&2
     exit 1
   fi
   if nm -u "${bin_path}" | grep -qi testing; then
     echo "ERROR: ${label} binary unexpectedly references Testing symbols" >&2
+    exit 1
+  fi
+  if otool -l "${bin_path}" | grep -qi __llvm_prf; then
+    echo "ERROR: ${label} binary unexpectedly includes code coverage instrumentation" >&2
     exit 1
   fi
 }
@@ -82,9 +97,21 @@ ARCHIVES=()
 if [[ "${ARCH_MODE}" == "host" ]]; then
   HOST_ARCH="$(uname -m)"
   echo "==> Building Simphony CLI (${HOST_ARCH})..."
-  swift build --package-path "${REPO_ROOT}/CLI" -c release --product simphony
-  HOST_BIN="${REPO_ROOT}/CLI/.build/release/simphony"
-  verify_binary "${HOST_BIN}" "${HOST_ARCH}"
+  (
+    cd "${REPO_ROOT}/CLI"
+    xcodebuild \
+      -scheme SimphonyCLI \
+      -configuration Release \
+      -destination 'platform=macOS' \
+      -derivedDataPath "${DERIVED_DATA_PATH}" \
+      -clonedSourcePackagesDirPath "${SOURCE_PACKAGES_PATH}" \
+      CLANG_COVERAGE_MAPPING=NO \
+      CLANG_ENABLE_CODE_COVERAGE=NO \
+      COMPILATION_CACHE_ENABLE_CACHING=YES \
+      build
+  )
+  HOST_BIN="${DERIVED_DATA_PATH}/Build/Products/Release/simphony"
+  verify_binary "${HOST_BIN}" "${HOST_ARCH}" "${HOST_ARCH}"
 
   REPORTED_VERSION="$("${HOST_BIN}" --version | tr -d '[:space:]')"
   if [[ "${REPORTED_VERSION}" != "${VERSION}" ]]; then
@@ -96,19 +123,35 @@ if [[ "${ARCH_MODE}" == "host" ]]; then
   package_archive "${HOST_BIN}" "${ARCHIVE_NAME}"
   ARCHIVES+=("${ARCHIVE_NAME}.tar.gz")
 elif [[ "${ARCH_MODE}" == "universal" ]]; then
-  echo "==> Building Simphony CLI (arm64)..."
-  swift build --package-path "${REPO_ROOT}/CLI" -c release --arch arm64 --product simphony
-  ARM64_BIN="$(swift build --package-path "${REPO_ROOT}/CLI" -c release --arch arm64 --show-bin-path)/simphony"
-  verify_binary "${ARM64_BIN}" "arm64"
-
-  echo "==> Building Simphony CLI (x86_64)..."
-  swift build --package-path "${REPO_ROOT}/CLI" -c release --arch x86_64 --product simphony
-  X86_BIN="$(swift build --package-path "${REPO_ROOT}/CLI" -c release --arch x86_64 --show-bin-path)/simphony"
-  verify_binary "${X86_BIN}" "x86_64"
-
+  echo "==> Building universal Simphony CLI (arm64 + x86_64)..."
+  (
+    cd "${REPO_ROOT}/CLI"
+    xcodebuild \
+      -scheme SimphonyCLI \
+      -configuration Release \
+      -destination 'platform=macOS' \
+      ARCHS="arm64 x86_64" \
+      ONLY_ACTIVE_ARCH=NO \
+      -derivedDataPath "${DERIVED_DATA_PATH}" \
+      -clonedSourcePackagesDirPath "${SOURCE_PACKAGES_PATH}" \
+      CLANG_COVERAGE_MAPPING=NO \
+      CLANG_ENABLE_CODE_COVERAGE=NO \
+      COMPILATION_CACHE_ENABLE_CACHING=YES \
+      build
+  )
+  BUILT_BIN="${DERIVED_DATA_PATH}/Build/Products/Release/simphony"
   UNIVERSAL_BIN="${STAGE_ROOT}/simphony-universal"
-  lipo -create -output "${UNIVERSAL_BIN}" "${ARM64_BIN}" "${X86_BIN}"
-  verify_binary "${UNIVERSAL_BIN}" "universal"
+  ARM64_BIN="${STAGE_ROOT}/simphony-arm64"
+  X86_BIN="${STAGE_ROOT}/simphony-x86_64"
+
+  cp "${BUILT_BIN}" "${UNIVERSAL_BIN}"
+  verify_binary "${UNIVERSAL_BIN}" "universal" "arm64 x86_64"
+
+  lipo -thin arm64 "${UNIVERSAL_BIN}" -output "${ARM64_BIN}"
+  verify_binary "${ARM64_BIN}" "arm64" "arm64"
+
+  lipo -thin x86_64 "${UNIVERSAL_BIN}" -output "${X86_BIN}"
+  verify_binary "${X86_BIN}" "x86_64" "x86_64"
 
   REPORTED_VERSION="$("${UNIVERSAL_BIN}" --version | tr -d '[:space:]')"
   if [[ "${REPORTED_VERSION}" != "${VERSION}" ]]; then
