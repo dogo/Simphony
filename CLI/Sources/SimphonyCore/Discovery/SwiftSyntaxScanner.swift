@@ -219,17 +219,17 @@ public struct SwiftSyntaxScanner: Sendable {
         tainted: Set<TraitSymbolID>
     ) -> TraitSymbolID? {
         switch reference {
-        case let .qualified(ownerPath, name, enclosingTypePath, callLabels):
+        case let .qualified(ownerPath, name, enclosingTypePath, callArguments):
             for depth in stride(from: enclosingTypePath.count, through: 0, by: -1) {
                 let prefix = Array(enclosingTypePath.prefix(depth))
                 let key = SymbolScopeKey(ownerPath: prefix + ownerPath, name: name)
                 if let candidates = declarationsByOwnerAndName[key] {
-                    return matchCandidates(candidates, callLabels: callLabels, tainted: tainted)
+                    return matchCandidates(candidates, callArguments: callArguments, tainted: tainted)
                 }
             }
             return nil
 
-        case let .implicitMember(name, callLabels):
+        case let .implicitMember(name, callArguments):
             let traitOwners: [[String]] = [
                 ["Trait"],
                 ["ConditionTrait"],
@@ -239,18 +239,18 @@ public struct SwiftSyntaxScanner: Sendable {
             for owner in traitOwners {
                 let key = SymbolScopeKey(ownerPath: owner, name: name)
                 if let candidates = declarationsByOwnerAndName[key],
-                   let matched = matchCandidates(candidates, callLabels: callLabels, tainted: tainted) {
+                   let matched = matchCandidates(candidates, callArguments: callArguments, tainted: tainted) {
                     return matched
                 }
             }
             return nil
 
-        case let .unqualified(name, enclosingTypePath, callLabels):
+        case let .unqualified(name, enclosingTypePath, callArguments):
             for depth in stride(from: enclosingTypePath.count, through: 0, by: -1) {
                 let scope = Array(enclosingTypePath.prefix(depth))
                 let key = SymbolScopeKey(ownerPath: scope, name: name)
                 if let candidates = declarationsByOwnerAndName[key] {
-                    return matchCandidates(candidates, callLabels: callLabels, tainted: tainted)
+                    return matchCandidates(candidates, callArguments: callArguments, tainted: tainted)
                 }
             }
             return nil
@@ -259,13 +259,13 @@ public struct SwiftSyntaxScanner: Sendable {
 
     private func matchCandidates(
         _ candidates: [TraitSymbolID],
-        callLabels: [String]?,
+        callArguments: [CallArgumentKind]?,
         tainted: Set<TraitSymbolID>
     ) -> TraitSymbolID? {
-        if let callLabels {
+        if let callArguments {
             let matchingFunctions = candidates.filter { candidate in
                 if case let .function(params) = candidate.kind {
-                    return matchesFunctionCall(parameters: params, argumentLabels: callLabels)
+                    return matchesFunctionCall(parameters: params, arguments: callArguments)
                 }
                 return false
             }
@@ -287,11 +287,21 @@ public struct SwiftSyntaxScanner: Sendable {
 
     private func matchesFunctionCall(
         parameters: [FunctionParameterDescriptor],
-        argumentLabels: [String]
+        arguments: [CallArgumentKind]
     ) -> Bool {
+        func argumentMatches(_ argument: CallArgumentKind, parameterLabel: String) -> Bool {
+            switch argument {
+            case let .labeled(label):
+                label == parameterLabel
+            case .trailingClosure:
+                // In Swift, the first trailing closure omits its external parameter label.
+                true
+            }
+        }
+
         func match(paramIndex: Int, argIndex: Int) -> Bool {
             if paramIndex == parameters.count {
-                return argIndex == argumentLabels.count
+                return argIndex == arguments.count
             }
             let param = parameters[paramIndex]
 
@@ -301,13 +311,13 @@ public struct SwiftSyntaxScanner: Sendable {
                     return true
                 }
                 // 1+ arguments: first matches param.label, subsequent are unlabeled "_"
-                if argIndex < argumentLabels.count, argumentLabels[argIndex] == param.label {
+                if argIndex < arguments.count, argumentMatches(arguments[argIndex], parameterLabel: param.label) {
                     var nextArg = argIndex + 1
                     while true {
                         if match(paramIndex: paramIndex + 1, argIndex: nextArg) {
                             return true
                         }
-                        if nextArg < argumentLabels.count, argumentLabels[nextArg] == "_" {
+                        if nextArg < arguments.count, arguments[nextArg] == .labeled("_") {
                             nextArg += 1
                         } else {
                             break
@@ -317,7 +327,7 @@ public struct SwiftSyntaxScanner: Sendable {
                 return false
             }
 
-            if argIndex < argumentLabels.count, argumentLabels[argIndex] == param.label {
+            if argIndex < arguments.count, argumentMatches(arguments[argIndex], parameterLabel: param.label) {
                 if match(paramIndex: paramIndex + 1, argIndex: argIndex + 1) {
                     return true
                 }
@@ -332,6 +342,11 @@ public struct SwiftSyntaxScanner: Sendable {
 
         return match(paramIndex: 0, argIndex: 0)
     }
+}
+
+private enum CallArgumentKind: Hashable, Sendable {
+    case labeled(String)
+    case trailingClosure
 }
 
 private struct SymbolScopeKey: Hashable, Sendable {
@@ -371,9 +386,9 @@ private struct TraitSymbolID: Hashable, Sendable {
 }
 
 private enum TraitSymbolReference: Hashable, Sendable {
-    case unqualified(name: String, enclosingTypePath: [String], callLabels: [String]?)
-    case qualified(ownerPath: [String], name: String, enclosingTypePath: [String], callLabels: [String]?)
-    case implicitMember(name: String, callLabels: [String]?)
+    case unqualified(name: String, enclosingTypePath: [String], callArguments: [CallArgumentKind]?)
+    case qualified(ownerPath: [String], name: String, enclosingTypePath: [String], callArguments: [CallArgumentKind]?)
+    case implicitMember(name: String, callArguments: [CallArgumentKind]?)
 }
 
 private struct ScannedDeclaration {
@@ -488,13 +503,13 @@ private final class SymbolReferenceCollector: SyntaxVisitor {
             return .skipChildren
         }
 
-        let callLabels = extractCallLabels(from: node)
+        let callArguments = extractCallArguments(from: node)
 
         if let declRef = node.calledExpression.as(DeclReferenceExprSyntax.self) {
             let name = declRef.baseName.text
             if !isLocallyShadowed(name) {
                 references.append(
-                    .unqualified(name: name, enclosingTypePath: enclosingTypePath, callLabels: callLabels)
+                    .unqualified(name: name, enclosingTypePath: enclosingTypePath, callArguments: callArguments)
                 )
             }
             walkCallArguments(of: node)
@@ -504,12 +519,12 @@ private final class SymbolReferenceCollector: SyntaxVisitor {
         if let member = node.calledExpression.as(MemberAccessExprSyntax.self) {
             let memberName = member.declName.baseName.text
             if member.base == nil {
-                references.append(.implicitMember(name: memberName, callLabels: callLabels))
+                references.append(.implicitMember(name: memberName, callArguments: callArguments))
                 walkCallArguments(of: node)
                 return .skipChildren
             }
             if let base = member.base, let baseChain = extractIdentifierChain(from: base) {
-                appendQualifiedReference(baseChain: baseChain, memberName: memberName, callLabels: callLabels)
+                appendQualifiedReference(baseChain: baseChain, memberName: memberName, callArguments: callArguments)
                 walkCallArguments(of: node)
                 return .skipChildren
             }
@@ -521,12 +536,12 @@ private final class SymbolReferenceCollector: SyntaxVisitor {
     override func visit(_ node: MemberAccessExprSyntax) -> SyntaxVisitorContinueKind {
         let memberName = node.declName.baseName.text
         guard let base = node.base else {
-            references.append(.implicitMember(name: memberName, callLabels: nil))
+            references.append(.implicitMember(name: memberName, callArguments: nil))
             return .skipChildren
         }
 
         if let baseChain = extractIdentifierChain(from: base) {
-            appendQualifiedReference(baseChain: baseChain, memberName: memberName, callLabels: nil)
+            appendQualifiedReference(baseChain: baseChain, memberName: memberName, callArguments: nil)
             return .skipChildren
         }
 
@@ -536,33 +551,33 @@ private final class SymbolReferenceCollector: SyntaxVisitor {
     override func visit(_ node: DeclReferenceExprSyntax) -> SyntaxVisitorContinueKind {
         let name = node.baseName.text
         if !isLocallyShadowed(name) {
-            references.append(.unqualified(name: name, enclosingTypePath: enclosingTypePath, callLabels: nil))
+            references.append(.unqualified(name: name, enclosingTypePath: enclosingTypePath, callArguments: nil))
         }
         return .skipChildren
     }
 
-    private func appendQualifiedReference(baseChain: [String], memberName: String, callLabels: [String]?) {
+    private func appendQualifiedReference(baseChain: [String], memberName: String, callArguments: [CallArgumentKind]?) {
         if baseChain.first == "Self" {
             let resolvedOwner = enclosingTypePath + Array(baseChain.dropFirst())
             references.append(
-                .qualified(ownerPath: resolvedOwner, name: memberName, enclosingTypePath: [], callLabels: callLabels)
+                .qualified(ownerPath: resolvedOwner, name: memberName, enclosingTypePath: [], callArguments: callArguments)
             )
         } else {
             references.append(
-                .qualified(ownerPath: baseChain, name: memberName, enclosingTypePath: enclosingTypePath, callLabels: callLabels)
+                .qualified(ownerPath: baseChain, name: memberName, enclosingTypePath: enclosingTypePath, callArguments: callArguments)
             )
         }
     }
 
-    private func extractCallLabels(from call: FunctionCallExprSyntax) -> [String] {
-        var labels = call.arguments.map { $0.label?.text ?? "_" }
+    private func extractCallArguments(from call: FunctionCallExprSyntax) -> [CallArgumentKind] {
+        var args = call.arguments.map { CallArgumentKind.labeled($0.label?.text ?? "_") }
         if call.trailingClosure != nil {
-            labels.append("_")
+            args.append(.trailingClosure)
         }
         for trailing in call.additionalTrailingClosures {
-            labels.append(trailing.label.text)
+            args.append(.labeled(trailing.label.text))
         }
-        return labels
+        return args
     }
 
     private func walkCallArguments(of call: FunctionCallExprSyntax) {

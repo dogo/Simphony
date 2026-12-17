@@ -445,4 +445,55 @@ struct SwiftSyntaxAndTraitResolverTests {
         #expect(errors.count == 1)
         #expect(errors.first?.scopeIdentifier == "AppTests/DetailedScopeSuite/nestedBlockExitStillRejected()")
     }
+
+    @Test("Matches trailing closure calls to labeled parameters without false positives on standard helpers")
+    func matchesTrailingClosureCallsWithExternalLabels() {
+        let source = """
+        import Simphony
+        import Testing
+
+        func runtimeGate(check: () -> Bool) -> ConditionTrait {
+            .runtime(.iOS(17), .iOS(27))
+        }
+
+        func runtimeGateWithPrefix(_ version: Int, check: () -> Bool) -> ConditionTrait {
+            .runtime(.iOS(17), .iOS(27))
+        }
+
+        func runtimeGateMulti(check: () -> Bool, fallback: () -> Bool) -> ConditionTrait {
+            .runtime(.iOS(17), .iOS(27))
+        }
+
+        func standardGate(check: () -> Bool) -> ConditionTrait {
+            .enabled(if: check())
+        }
+
+        struct TrailingClosureSuite {
+            @Test(runtimeGate { true })
+            func singleTrailingClosureRejected() {}
+
+            @Test(runtimeGate(check: { true }))
+            func explicitLabeledClosureRejected() {}
+
+            @Test(runtimeGateWithPrefix(17) { true })
+            func prefixArgWithTrailingClosureRejected() {}
+
+            @Test(runtimeGateMulti { true } fallback: { false })
+            func multipleTrailingClosuresRejected() {}
+
+            @Test(standardGate { true })
+            func standardTrailingClosureNoFalsePositive() {}
+        }
+        """
+
+        let scan = scanner.scan(source: source, filePath: "/Tests/TrailingClosureSuite.swift", targetName: "AppTests")
+        let errors = scan.diagnostics.filter { $0.code == .indirectRuntimeTrait }
+        #expect(errors.count == 4)
+        #expect(Set(errors.compactMap(\.scopeIdentifier)) == [
+            "AppTests/TrailingClosureSuite/singleTrailingClosureRejected()",
+            "AppTests/TrailingClosureSuite/explicitLabeledClosureRejected()",
+            "AppTests/TrailingClosureSuite/prefixArgWithTrailingClosureRejected()",
+            "AppTests/TrailingClosureSuite/multipleTrailingClosuresRejected()",
+        ])
+    }
 }
