@@ -7,14 +7,29 @@ on:
 
 jobs:
   build-and-test:
-    runs-on: macos-15
+    runs-on: xcode-27
 
     steps:
       - name: Checkout
         uses: actions/checkout@v7
 
-      - name: Swift version
-        run: swift --version
+      - name: Record Swift toolchain version
+        id: swift
+        run: |
+          SWIFT_INFO="$(swift --version)"
+          printf '%s\n' "${SWIFT_INFO}"
+          TOOLCHAIN_KEY="$(printf '%s' "${SWIFT_INFO}" | shasum -a 256 | awk '{print substr($1, 1, 16)}')"
+          echo "key=${TOOLCHAIN_KEY}" >> "${GITHUB_OUTPUT}"
+
+      - name: Cache SwiftPM build and packages
+        uses: actions/cache@v6
+        with:
+          path: |
+            CLI/.build
+            ~/Library/Caches/org.swift.swiftpm
+          key: cli-build-${{ runner.os }}-${{ runner.arch }}-${{ steps.swift.outputs.key }}-${{ hashFiles('Package.swift', 'CLI/Package.swift', 'CLI/Package.resolved') }}
+          restore-keys: |
+            cli-build-${{ runner.os }}-${{ runner.arch }}-${{ steps.swift.outputs.key }}-
 
       - name: Test Simphony library package (zero external dependencies)
         run: swift test
