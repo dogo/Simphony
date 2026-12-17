@@ -227,6 +227,7 @@ flowchart TD
 
 ## Documentation
 
+- [Roadmap](ROADMAP.md)
 - [Proposal & Overview](docs/proposal.md)
 - [Technical Specification v0.1](docs/technical-spec-v0.1.md)
 - [Releasing & Distribution Guide](docs/releasing.md)
