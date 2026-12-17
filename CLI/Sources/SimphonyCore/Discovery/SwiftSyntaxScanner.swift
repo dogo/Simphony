@@ -159,11 +159,16 @@ public struct SwiftSyntaxScanner: Sendable {
             return []
         }
 
-        let declaredIDs = Set(declarations.map(\.id))
         var tainted = Set(declarations.filter(\.hasDirectRuntimeCall).map(\.id))
 
         guard !tainted.isEmpty else {
             return []
+        }
+
+        var declarationsByOwnerAndName: [SymbolScopeKey: [TraitSymbolID]] = [:]
+        for decl in declarations {
+            let key = SymbolScopeKey(ownerPath: decl.id.ownerPath, name: decl.id.name)
+            declarationsByOwnerAndName[key, default: []].append(decl.id)
         }
 
         // Fixpoint propagation across transitive aliases and delegating helpers.
@@ -172,7 +177,11 @@ public struct SwiftSyntaxScanner: Sendable {
             changed = false
             for decl in declarations where !tainted.contains(decl.id) {
                 let dependsOnTainted = decl.dependencies.contains { reference in
-                    resolveReference(reference, declaredIDs: declaredIDs, tainted: tainted) != nil
+                    resolveReference(
+                        reference,
+                        declarationsByOwnerAndName: declarationsByOwnerAndName,
+                        tainted: tainted
+                    ) != nil
                 }
                 if dependsOnTainted {
                     tainted.insert(decl.id)
@@ -184,7 +193,11 @@ public struct SwiftSyntaxScanner: Sendable {
         var results: [DiscoveryDiagnostic] = []
         for argument in referencedArguments {
             if let matchedID = argument.references.compactMap({
-                resolveReference($0, declaredIDs: declaredIDs, tainted: tainted)
+                resolveReference(
+                    $0,
+                    declarationsByOwnerAndName: declarationsByOwnerAndName,
+                    tainted: tainted
+                )
             }).first {
                 results.append(
                     DiscoveryDiagnostic(
@@ -202,21 +215,21 @@ public struct SwiftSyntaxScanner: Sendable {
 
     private func resolveReference(
         _ reference: TraitSymbolReference,
-        declaredIDs: Set<TraitSymbolID>,
+        declarationsByOwnerAndName: [SymbolScopeKey: [TraitSymbolID]],
         tainted: Set<TraitSymbolID>
     ) -> TraitSymbolID? {
         switch reference {
-        case let .qualified(ownerPath, name, enclosingTypePath):
+        case let .qualified(ownerPath, name, enclosingTypePath, callArguments):
             for depth in stride(from: enclosingTypePath.count, through: 0, by: -1) {
                 let prefix = Array(enclosingTypePath.prefix(depth))
-                let candidate = TraitSymbolID(ownerPath: prefix + ownerPath, name: name)
-                if declaredIDs.contains(candidate) {
-                    return tainted.contains(candidate) ? candidate : nil
+                let key = SymbolScopeKey(ownerPath: prefix + ownerPath, name: name)
+                if let candidates = declarationsByOwnerAndName[key] {
+                    return matchCandidates(candidates, callArguments: callArguments, tainted: tainted)
                 }
             }
             return nil
 
-        case let .implicitMember(name):
+        case let .implicitMember(name, callArguments):
             let traitOwners: [[String]] = [
                 ["Trait"],
                 ["ConditionTrait"],
@@ -224,39 +237,166 @@ public struct SwiftSyntaxScanner: Sendable {
                 ["Testing", "ConditionTrait"],
             ]
             for owner in traitOwners {
-                let candidate = TraitSymbolID(ownerPath: owner, name: name)
-                if tainted.contains(candidate) {
-                    return candidate
+                let key = SymbolScopeKey(ownerPath: owner, name: name)
+                if let candidates = declarationsByOwnerAndName[key],
+                   let matched = matchCandidates(candidates, callArguments: callArguments, tainted: tainted) {
+                    return matched
                 }
             }
             return nil
 
-        case let .unqualified(name, enclosingTypePath):
+        case let .unqualified(name, enclosingTypePath, callArguments):
             for depth in stride(from: enclosingTypePath.count, through: 0, by: -1) {
                 let scope = Array(enclosingTypePath.prefix(depth))
-                let candidate = TraitSymbolID(ownerPath: scope, name: name)
-                if declaredIDs.contains(candidate) {
-                    return tainted.contains(candidate) ? candidate : nil
+                let key = SymbolScopeKey(ownerPath: scope, name: name)
+                if let candidates = declarationsByOwnerAndName[key] {
+                    return matchCandidates(candidates, callArguments: callArguments, tainted: tainted)
                 }
             }
             return nil
         }
     }
+
+    private func matchCandidates(
+        _ candidates: [TraitSymbolID],
+        callArguments: [CallArgumentKind]?,
+        tainted: Set<TraitSymbolID>
+    ) -> TraitSymbolID? {
+        if let callArguments {
+            let matchingFunctions = candidates.filter { candidate in
+                if case let .function(params, isInstanceMethod) = candidate.kind {
+                    // Instance methods can also be curried through their type with a single
+                    // unlabeled receiver argument (e.g. `Gates.supported(Gates())()`).
+                    return matchesFunctionCall(parameters: params, arguments: callArguments)
+                        || (isInstanceMethod && callArguments == [.labeled("_")])
+                }
+                return false
+            }
+            if let taintedFunction = matchingFunctions.first(where: { tainted.contains($0) }) {
+                return taintedFunction
+            }
+            // Retain callable stored values/closures (e.g. `let supported: (String) -> ...`)
+            // because syntactic label/arity matching alone cannot rule out a callable value
+            // coexisting with a same-named function of different parameter types.
+            return candidates.first { $0.kind == .value && tainted.contains($0) }
+        }
+
+        // Uncalled reference: without type resolution, a bare identifier can refer either to
+        // a value binding or to an unapplied function reference (e.g. `let fn: (Int) -> ... = supported`).
+        return candidates.first { tainted.contains($0) }
+    }
+
+    private func matchesFunctionCall(
+        parameters: [FunctionParameterDescriptor],
+        arguments: [CallArgumentKind]
+    ) -> Bool {
+        func argumentMatches(_ argument: CallArgumentKind, parameterLabel: String) -> Bool {
+            switch argument {
+            case let .labeled(label):
+                label == parameterLabel
+            case .trailingClosure:
+                // In Swift, the first trailing closure omits its external parameter label.
+                true
+            }
+        }
+
+        func match(paramIndex: Int, argIndex: Int) -> Bool {
+            if paramIndex == parameters.count {
+                return argIndex == arguments.count
+            }
+            let param = parameters[paramIndex]
+
+            if param.isVariadic {
+                // 0 arguments consumed by variadic parameter
+                if match(paramIndex: paramIndex + 1, argIndex: argIndex) {
+                    return true
+                }
+                // 1+ arguments: first matches param.label, subsequent are unlabeled "_"
+                if argIndex < arguments.count, argumentMatches(arguments[argIndex], parameterLabel: param.label) {
+                    var nextArg = argIndex + 1
+                    while true {
+                        if match(paramIndex: paramIndex + 1, argIndex: nextArg) {
+                            return true
+                        }
+                        if nextArg < arguments.count,
+                           arguments[nextArg] == .labeled("_") || arguments[nextArg] == .trailingClosure {
+                            nextArg += 1
+                        } else {
+                            break
+                        }
+                    }
+                }
+                return false
+            }
+
+            if argIndex < arguments.count, argumentMatches(arguments[argIndex], parameterLabel: param.label) {
+                if match(paramIndex: paramIndex + 1, argIndex: argIndex + 1) {
+                    return true
+                }
+            }
+
+            if param.hasDefault {
+                return match(paramIndex: paramIndex + 1, argIndex: argIndex)
+            }
+
+            return false
+        }
+
+        return match(paramIndex: 0, argIndex: 0)
+    }
+}
+
+private enum CallArgumentKind: Hashable, Sendable {
+    case labeled(String)
+    case trailingClosure
+}
+
+private struct SymbolScopeKey: Hashable, Sendable {
+    let ownerPath: [String]
+    let name: String
+}
+
+private struct FunctionParameterDescriptor: Hashable, Sendable {
+    let label: String
+    let hasDefault: Bool
+    let isVariadic: Bool
+}
+
+private enum TraitSymbolKind: Hashable, Sendable {
+    case value
+    case function(parameters: [FunctionParameterDescriptor], isInstanceMethod: Bool)
 }
 
 private struct TraitSymbolID: Hashable, Sendable {
     let ownerPath: [String]
     let name: String
+    let kind: TraitSymbolKind
+
+    init(ownerPath: [String], name: String, kind: TraitSymbolKind) {
+        self.ownerPath = ownerPath.map(normalizeIdentifier)
+        self.name = normalizeIdentifier(name)
+        self.kind = kind
+    }
 
     var displayName: String {
-        ownerPath.isEmpty ? name : "\(ownerPath.joined(separator: ".")).\(name)"
+        let base = ownerPath.isEmpty ? name : "\(ownerPath.joined(separator: ".")).\(name)"
+        switch kind {
+        case .value:
+            return base
+        case let .function(params, _):
+            if params.isEmpty {
+                return "\(base)()"
+            }
+            let labels = params.map { "\($0.label):" }.joined()
+            return "\(base)(\(labels))"
+        }
     }
 }
 
 private enum TraitSymbolReference: Hashable, Sendable {
-    case unqualified(name: String, enclosingTypePath: [String])
-    case qualified(ownerPath: [String], name: String, enclosingTypePath: [String])
-    case implicitMember(name: String)
+    case unqualified(name: String, enclosingTypePath: [String], callArguments: [CallArgumentKind]?)
+    case qualified(ownerPath: [String], name: String, enclosingTypePath: [String], callArguments: [CallArgumentKind]?)
+    case implicitMember(name: String, callArguments: [CallArgumentKind]?)
 }
 
 private struct ScannedDeclaration {
@@ -323,12 +463,15 @@ private final class SymbolReferenceCollector: SyntaxVisitor {
         if let signature = node.signature {
             switch signature.parameterClause {
             case let .simpleInput(params):
-                for param in params where param.name.text != "_" {
-                    closureBindings.insert(param.name.text)
+                for param in params {
+                    let localName = normalizeIdentifier(param.name.text)
+                    if localName != "_" {
+                        closureBindings.insert(localName)
+                    }
                 }
             case let .parameterClause(clause):
                 for param in clause.parameters {
-                    let localName = (param.secondName ?? param.firstName).text
+                    let localName = normalizeIdentifier((param.secondName ?? param.firstName).text)
                     if localName != "_" {
                         closureBindings.insert(localName)
                     }
@@ -357,7 +500,7 @@ private final class SymbolReferenceCollector: SyntaxVisitor {
                 walk(accessor)
             }
             if let ident = binding.pattern.as(IdentifierPatternSyntax.self) {
-                localScopes[localScopes.count - 1].insert(ident.identifier.text)
+                localScopes[localScopes.count - 1].insert(normalizeIdentifier(ident.identifier.text))
             }
         }
         return .skipChildren
@@ -370,27 +513,49 @@ private final class SymbolReferenceCollector: SyntaxVisitor {
             // condition names matching a runtime helper never cause false positives.
             return .skipChildren
         }
+
+        let callArguments = extractCallArguments(from: node)
+
+        if let declRef = node.calledExpression.as(DeclReferenceExprSyntax.self) {
+            let name = normalizeIdentifier(declRef.baseName.text)
+            let effectiveArguments = extractCompoundArguments(from: declRef.argumentNames) ?? callArguments
+            if !isLocallyShadowed(name) {
+                references.append(
+                    .unqualified(name: name, enclosingTypePath: enclosingTypePath, callArguments: effectiveArguments)
+                )
+            }
+            walkCallArguments(of: node)
+            return .skipChildren
+        }
+
+        if let member = node.calledExpression.as(MemberAccessExprSyntax.self) {
+            let memberName = normalizeIdentifier(member.declName.baseName.text)
+            let effectiveArguments = extractCompoundArguments(from: member.declName.argumentNames) ?? callArguments
+            if member.base == nil {
+                references.append(.implicitMember(name: memberName, callArguments: effectiveArguments))
+                walkCallArguments(of: node)
+                return .skipChildren
+            }
+            if let base = member.base, let baseChain = extractIdentifierChain(from: base) {
+                appendQualifiedReference(baseChain: baseChain, memberName: memberName, callArguments: effectiveArguments)
+                walkCallArguments(of: node)
+                return .skipChildren
+            }
+        }
+
         return .visitChildren
     }
 
     override func visit(_ node: MemberAccessExprSyntax) -> SyntaxVisitorContinueKind {
-        let memberName = node.declName.baseName.text
+        let memberName = normalizeIdentifier(node.declName.baseName.text)
+        let compoundArguments = extractCompoundArguments(from: node.declName.argumentNames)
         guard let base = node.base else {
-            references.append(.implicitMember(name: memberName))
+            references.append(.implicitMember(name: memberName, callArguments: compoundArguments))
             return .skipChildren
         }
 
         if let baseChain = extractIdentifierChain(from: base) {
-            if baseChain.first == "Self" {
-                let resolvedOwner = enclosingTypePath + Array(baseChain.dropFirst())
-                references.append(
-                    .qualified(ownerPath: resolvedOwner, name: memberName, enclosingTypePath: [])
-                )
-            } else {
-                references.append(
-                    .qualified(ownerPath: baseChain, name: memberName, enclosingTypePath: enclosingTypePath)
-                )
-            }
+            appendQualifiedReference(baseChain: baseChain, memberName: memberName, callArguments: compoundArguments)
             return .skipChildren
         }
 
@@ -398,11 +563,53 @@ private final class SymbolReferenceCollector: SyntaxVisitor {
     }
 
     override func visit(_ node: DeclReferenceExprSyntax) -> SyntaxVisitorContinueKind {
-        let name = node.baseName.text
+        let name = normalizeIdentifier(node.baseName.text)
+        let compoundArguments = extractCompoundArguments(from: node.argumentNames)
         if !isLocallyShadowed(name) {
-            references.append(.unqualified(name: name, enclosingTypePath: enclosingTypePath))
+            references.append(.unqualified(name: name, enclosingTypePath: enclosingTypePath, callArguments: compoundArguments))
         }
         return .skipChildren
+    }
+
+    private func extractCompoundArguments(from argumentNames: DeclNameArgumentsSyntax?) -> [CallArgumentKind]? {
+        guard let argumentNames else { return nil }
+        return argumentNames.arguments.map { .labeled(normalizeIdentifier($0.name.text)) }
+    }
+
+    private func appendQualifiedReference(baseChain: [String], memberName: String, callArguments: [CallArgumentKind]?) {
+        if baseChain.first == "Self" {
+            let resolvedOwner = enclosingTypePath + Array(baseChain.dropFirst())
+            references.append(
+                .qualified(ownerPath: resolvedOwner, name: memberName, enclosingTypePath: [], callArguments: callArguments)
+            )
+        } else {
+            references.append(
+                .qualified(ownerPath: baseChain, name: memberName, enclosingTypePath: enclosingTypePath, callArguments: callArguments)
+            )
+        }
+    }
+
+    private func extractCallArguments(from call: FunctionCallExprSyntax) -> [CallArgumentKind] {
+        var args = call.arguments.map { CallArgumentKind.labeled(normalizeIdentifier($0.label?.text ?? "_")) }
+        if call.trailingClosure != nil {
+            args.append(.trailingClosure)
+        }
+        for trailing in call.additionalTrailingClosures {
+            args.append(.labeled(normalizeIdentifier(trailing.label.text)))
+        }
+        return args
+    }
+
+    private func walkCallArguments(of call: FunctionCallExprSyntax) {
+        for arg in call.arguments {
+            walk(arg.expression)
+        }
+        if let trailingClosure = call.trailingClosure {
+            walk(trailingClosure)
+        }
+        for additional in call.additionalTrailingClosures {
+            walk(additional.closure)
+        }
     }
 
     private func isLocallyShadowed(_ name: String) -> Bool {
@@ -426,16 +633,33 @@ private final class SymbolReferenceCollector: SyntaxVisitor {
 
     private func extractIdentifierChain(from expr: ExprSyntax) -> [String]? {
         if let declRef = expr.as(DeclReferenceExprSyntax.self) {
-            return [declRef.baseName.text]
+            return [normalizeIdentifier(declRef.baseName.text)]
         }
         if let member = expr.as(MemberAccessExprSyntax.self), let base = member.base {
             guard let prefix = extractIdentifierChain(from: base) else {
                 return nil
             }
-            return prefix + [member.declName.baseName.text]
+            return prefix + [normalizeIdentifier(member.declName.baseName.text)]
         }
         return nil
     }
+}
+
+private func normalizeIdentifier(_ raw: String) -> String {
+    if raw.count >= 2, raw.hasPrefix("`"), raw.hasSuffix("`") {
+        return String(raw.dropFirst().dropLast())
+    }
+    return raw
+}
+
+private func isPackExpansionType(_ type: TypeSyntax) -> Bool {
+    if type.is(PackExpansionTypeSyntax.self) {
+        return true
+    }
+    if let attributed = type.as(AttributedTypeSyntax.self) {
+        return isPackExpansionType(attributed.baseType)
+    }
+    return false
 }
 
 private func collectSymbolReferences(
@@ -444,8 +668,8 @@ private func collectSymbolReferences(
     initialLocalBindings: Set<String> = []
 ) -> [TraitSymbolReference] {
     let collector = SymbolReferenceCollector(
-        enclosingTypePath: enclosingTypePath,
-        initialLocalBindings: initialLocalBindings
+        enclosingTypePath: enclosingTypePath.map(normalizeIdentifier),
+        initialLocalBindings: Set(initialLocalBindings.map(normalizeIdentifier))
     )
     collector.walk(node)
     return collector.references
@@ -577,7 +801,7 @@ private final class TestSyntaxVisitor: SyntaxVisitor {
             }
             declarations.append(
                 ScannedDeclaration(
-                    id: TraitSymbolID(ownerPath: typePathStack, name: ident.identifier.text),
+                    id: TraitSymbolID(ownerPath: typePathStack, name: normalizeIdentifier(ident.identifier.text), kind: .value),
                     hasDirectRuntimeCall: hasRuntimeCall,
                     dependencies: deps
                 )
@@ -591,20 +815,36 @@ private final class TestSyntaxVisitor: SyntaxVisitor {
             if let body = node.body {
                 let hasRuntimeCall = containsSimphonyRuntimeCall(body)
                 var parameterNames: Set<String> = []
+                var parameterDescriptors: [FunctionParameterDescriptor] = []
                 for param in node.signature.parameterClause.parameters {
-                    let localName = (param.secondName ?? param.firstName).text
+                    let localName = normalizeIdentifier((param.secondName ?? param.firstName).text)
                     if localName != "_" {
                         parameterNames.insert(localName)
                     }
+                    parameterDescriptors.append(
+                        FunctionParameterDescriptor(
+                            label: normalizeIdentifier(param.firstName.text),
+                            hasDefault: param.defaultValue != nil,
+                            isVariadic: param.ellipsis != nil || isPackExpansionType(param.type)
+                        )
+                    )
                 }
                 let deps = collectSymbolReferences(
                     from: body,
                     enclosingTypePath: typePathStack,
                     initialLocalBindings: parameterNames
                 )
+                let isTypeMethod = node.modifiers.contains { modifier in
+                    modifier.name.tokenKind == .keyword(.static) || modifier.name.tokenKind == .keyword(.class)
+                }
+                let isInstanceMethod = !typePathStack.isEmpty && !isTypeMethod
                 declarations.append(
                     ScannedDeclaration(
-                        id: TraitSymbolID(ownerPath: typePathStack, name: node.name.text),
+                        id: TraitSymbolID(
+                            ownerPath: typePathStack,
+                            name: normalizeIdentifier(node.name.text),
+                            kind: .function(parameters: parameterDescriptors, isInstanceMethod: isInstanceMethod)
+                        ),
                         hasDirectRuntimeCall: hasRuntimeCall,
                         dependencies: deps
                     )

@@ -2,6 +2,18 @@
 
 All notable changes to Simphony will be documented in this file.
 
+## [0.1.3] - 2026-12-17
+
+### Fixed
+- Improve indirect `.runtime(...)` trait detection (constants, transitive aliases, delegating helpers, `Trait` extensions, and compound expressions across target files) with scoped owner resolution, argument-label/arity matching, and function-local shadowing, reducing false positives for standard Swift Testing traits and overloaded helpers.
+- Support both `Destinations compatible/incompatible with` and `Available/Ineligible destinations for` headers in `xcodebuild -showdestinations`, preserve empty eligible simulator sets without silent fallback, and emit an explicit warning when destination eligibility cannot be determined.
+- Acquire `OutputDirectoryLock` in `simphony plan` before writing `plan.json` to prevent overwriting an active `simphony test` run's validated plan.
+- Publish `report.json` and `junit.xml` atomically via POSIX `rename` for both initial creation and overwrites.
+- Eliminate launch-vs-cancellation and pipe-drain race conditions in `SystemProcessRunner`.
+
+### Changed
+- Document the direct-only literal `.runtime(...)` CLI discovery contract in `README.md`.
+
 ## [0.1.2] - 2026-12-16
 
 ### Fixed

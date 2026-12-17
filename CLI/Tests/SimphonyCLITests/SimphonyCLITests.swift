@@ -34,7 +34,7 @@ struct SimphonyCLITests {
         case binaryNotFound
     }
 
-    @Test("Prints version 0.1.2 and exits 0")
+    @Test("Prints version 0.1.3 and exits 0")
     func printsVersion() async throws {
         let binary = try Self.findSimphonyBinary()
         let output = try await SystemProcessRunner().run(
@@ -42,7 +42,7 @@ struct SimphonyCLITests {
             arguments: ["--version"]
         )
         #expect(output.exitCode == 0)
-        #expect(output.stdoutString.trimmingCharacters(in: .whitespacesAndNewlines) == "0.1.2")
+        #expect(output.stdoutString.trimmingCharacters(in: .whitespacesAndNewlines) == "0.1.3")
     }
 
     @Test("Prints top-level help listing test, plan, and doctor subcommands")

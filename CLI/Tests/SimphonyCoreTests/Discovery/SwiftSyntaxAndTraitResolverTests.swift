@@ -345,4 +345,347 @@ struct SwiftSyntaxAndTraitResolverTests {
         #expect(errors.count == 1)
         #expect(errors.first?.scopeIdentifier == "AppTests/LocalBindingSuite/forwardingShadowStillRejected()")
     }
+
+    @Test("Distinguishes overloaded helper functions by arity, labels, and default parameters")
+    func distinguishesOverloadedHelperFunctions() {
+        let source = """
+        import Simphony
+        import Testing
+
+        func supported(_ version: Int) -> ConditionTrait {
+            .runtime(.iOS(17))
+        }
+
+        func supported() -> ConditionTrait {
+            .enabled(if: true)
+        }
+
+        func gate(ios: Int) -> ConditionTrait {
+            .runtime(.iOS(17))
+        }
+
+        func gate(flag: Bool) -> ConditionTrait {
+            .enabled(if: flag)
+        }
+
+        func defaulted(flag: Bool = true) -> ConditionTrait {
+            .runtime(.iOS(17))
+        }
+
+        struct OverloadSuite {
+            @Test(supported())
+            func zeroArgStandardNoFalsePositive() {}
+
+            @Test(supported(17))
+            func oneArgRuntimeRejected() {}
+
+            @Test(gate(flag: true))
+            func labeledStandardNoFalsePositive() {}
+
+            @Test(gate(ios: 17))
+            func labeledRuntimeRejected() {}
+
+            @Test(defaulted())
+            func defaultParamRuntimeRejected() {}
+        }
+        """
+
+        let scan = scanner.scan(source: source, filePath: "/Tests/OverloadSuite.swift", targetName: "AppTests")
+        let errors = scan.diagnostics.filter { $0.code == .indirectRuntimeTrait }
+        #expect(errors.count == 3)
+        #expect(Set(errors.compactMap(\.scopeIdentifier)) == [
+            "AppTests/OverloadSuite/oneArgRuntimeRejected()",
+            "AppTests/OverloadSuite/labeledRuntimeRejected()",
+            "AppTests/OverloadSuite/defaultParamRuntimeRejected()",
+        ])
+    }
+
+    @Test("Exercises parameter shadowing directly, closure parameter shadowing, and nested block scope exit")
+    func exercisesParameterClosureAndNestedBlockScoping() {
+        let source = """
+        import Simphony
+        import Testing
+
+        let supported: ConditionTrait = .runtime(.iOS(17))
+        let standard: ConditionTrait = .enabled(if: true)
+
+        func directParamShadow(supported: ConditionTrait) -> ConditionTrait {
+            supported
+        }
+
+        func closureParamShadow() -> ConditionTrait {
+            let transform: (ConditionTrait) -> ConditionTrait = { supported in
+                supported
+            }
+            return transform(standard)
+        }
+
+        func nestedBlockExitedShadow() -> ConditionTrait {
+            if true {
+                let supported: ConditionTrait = .enabled(if: true)
+                _ = supported
+            }
+            return supported
+        }
+
+        struct DetailedScopeSuite {
+            @Test(directParamShadow(supported: standard))
+            func directParamNoFalsePositive() {}
+
+            @Test(closureParamShadow())
+            func closureParamNoFalsePositive() {}
+
+            @Test(nestedBlockExitedShadow())
+            func nestedBlockExitStillRejected() {}
+        }
+        """
+
+        let scan = scanner.scan(source: source, filePath: "/Tests/DetailedScopeSuite.swift", targetName: "AppTests")
+        let errors = scan.diagnostics.filter { $0.code == .indirectRuntimeTrait }
+        #expect(errors.count == 1)
+        #expect(errors.first?.scopeIdentifier == "AppTests/DetailedScopeSuite/nestedBlockExitStillRejected()")
+    }
+
+    @Test("Matches trailing closure calls to labeled parameters without false positives on standard helpers")
+    func matchesTrailingClosureCallsWithExternalLabels() {
+        let source = """
+        import Simphony
+        import Testing
+
+        func runtimeGate(check: () -> Bool) -> ConditionTrait {
+            .runtime(.iOS(17), .iOS(27))
+        }
+
+        func runtimeGateWithPrefix(_ version: Int, check: () -> Bool) -> ConditionTrait {
+            .runtime(.iOS(17), .iOS(27))
+        }
+
+        func runtimeGateMulti(check: () -> Bool, fallback: () -> Bool) -> ConditionTrait {
+            .runtime(.iOS(17), .iOS(27))
+        }
+
+        func standardGate(check: () -> Bool) -> ConditionTrait {
+            .enabled(if: check())
+        }
+
+        struct TrailingClosureSuite {
+            @Test(runtimeGate { true })
+            func singleTrailingClosureRejected() {}
+
+            @Test(runtimeGate(check: { true }))
+            func explicitLabeledClosureRejected() {}
+
+            @Test(runtimeGateWithPrefix(17) { true })
+            func prefixArgWithTrailingClosureRejected() {}
+
+            @Test(runtimeGateMulti { true } fallback: { false })
+            func multipleTrailingClosuresRejected() {}
+
+            @Test(standardGate { true })
+            func standardTrailingClosureNoFalsePositive() {}
+        }
+        """
+
+        let scan = scanner.scan(source: source, filePath: "/Tests/TrailingClosureSuite.swift", targetName: "AppTests")
+        let errors = scan.diagnostics.filter { $0.code == .indirectRuntimeTrait }
+        #expect(errors.count == 4)
+        #expect(Set(errors.compactMap(\.scopeIdentifier)) == [
+            "AppTests/TrailingClosureSuite/singleTrailingClosureRejected()",
+            "AppTests/TrailingClosureSuite/explicitLabeledClosureRejected()",
+            "AppTests/TrailingClosureSuite/prefixArgWithTrailingClosureRejected()",
+            "AppTests/TrailingClosureSuite/multipleTrailingClosuresRejected()",
+        ])
+    }
+
+    @Test("Normalizes backtick-escaped labels and recognizes Swift parameter packs as variable-arity")
+    func handlesEscapedLabelsAndParameterPacks() {
+        let source = """
+        import Simphony
+        import Testing
+
+        func escapedLabel(`default`: Int) -> ConditionTrait {
+            .runtime(.iOS(17))
+        }
+
+        func packRuntime<each T>(_ args: repeat each T) -> ConditionTrait {
+            .runtime(.iOS(17))
+        }
+
+        func packStandard<each T>(_ args: repeat each T) -> ConditionTrait {
+            .enabled(if: true)
+        }
+
+        struct EscapedAndPackSuite {
+            @Test(escapedLabel(default: 17))
+            func escapedLabelCallRejected() {}
+
+            @Test(packRuntime(1, true))
+            func multiArgPackCallRejected() {}
+
+            @Test(packRuntime())
+            func emptyPackCallRejected() {}
+
+            @Test(packStandard(1, true))
+            func standardPackNoFalsePositive() {}
+        }
+        """
+
+        let scan = scanner.scan(source: source, filePath: "/Tests/EscapedAndPackSuite.swift", targetName: "AppTests")
+        let errors = scan.diagnostics.filter { $0.code == .indirectRuntimeTrait }
+        #expect(errors.count == 3)
+        #expect(Set(errors.compactMap(\.scopeIdentifier)) == [
+            "AppTests/EscapedAndPackSuite/escapedLabelCallRejected()",
+            "AppTests/EscapedAndPackSuite/multiArgPackCallRejected()",
+            "AppTests/EscapedAndPackSuite/emptyPackCallRejected()",
+        ])
+    }
+
+    @Test("Handles compound function references, escaped local bindings, and escaped owner type names")
+    func handlesCompoundFunctionReferencesAndEscapedScopes() {
+        let source = """
+        import Simphony
+        import Testing
+
+        let supported: ConditionTrait = .runtime(.iOS(17))
+
+        func compoundRuntime(version: Int) -> ConditionTrait {
+            .runtime(.iOS(17))
+        }
+
+        enum `default` {
+            static let gated: ConditionTrait = .runtime(.iOS(17))
+        }
+
+        func escapedLocalShadow() -> ConditionTrait {
+            let `supported`: ConditionTrait = .enabled(if: true)
+            return `supported`
+        }
+
+        func escapedClosureShadow() -> ConditionTrait {
+            let transform: (ConditionTrait) -> ConditionTrait = { `supported` in `supported` }
+            return transform(.enabled(if: true))
+        }
+
+        struct CompoundAndEscapedSuite {
+            @Test(compoundRuntime(version:)(17))
+            func compoundRefCallRejected() {}
+
+            @Test(`default`.gated)
+            func escapedOwnerRejected() {}
+
+            @Test(escapedLocalShadow())
+            func escapedLocalShadowNoFalsePositive() {}
+
+            @Test(escapedClosureShadow())
+            func escapedClosureShadowNoFalsePositive() {}
+        }
+        """
+
+        let scan = scanner.scan(source: source, filePath: "/Tests/CompoundAndEscapedSuite.swift", targetName: "AppTests")
+        let errors = scan.diagnostics.filter { $0.code == .indirectRuntimeTrait }
+        #expect(errors.count == 2)
+        #expect(Set(errors.compactMap(\.scopeIdentifier)) == [
+            "AppTests/CompoundAndEscapedSuite/compoundRefCallRejected()",
+            "AppTests/CompoundAndEscapedSuite/escapedOwnerRejected()",
+        ])
+    }
+
+    @Test("Retains callable values and unapplied functions when same-named overloads coexist")
+    func retainsCallableValuesAndUnappliedFunctionsAcrossOverloads() {
+        let source = """
+        import Simphony
+        import Testing
+
+        let callableGate: (String) -> ConditionTrait = { _ in .runtime(.iOS(17)) }
+
+        func callableGate(_ version: Int) -> ConditionTrait {
+            .enabled(if: true)
+        }
+
+        let unappliedRef: ConditionTrait = .enabled(if: true)
+
+        func unappliedRef(_ version: Int) -> ConditionTrait {
+            .runtime(.iOS(17))
+        }
+
+        func invokeUnappliedRef() -> ConditionTrait {
+            let fn: (Int) -> ConditionTrait = unappliedRef
+            return fn(17)
+        }
+
+        func variadicClosures(_ checks: (() -> Bool)...) -> ConditionTrait {
+            .runtime(.iOS(17))
+        }
+
+        struct CallableAndRefSuite {
+            @Test(callableGate("release"))
+            func callableValueCoexistingWithFunctionRejected() {}
+
+            @Test(invokeUnappliedRef())
+            func unappliedFunctionCoexistingWithValueRejected() {}
+
+            @Test(variadicClosures({ true }) { false })
+            func variadicTrailingClosureRejected() {}
+        }
+        """
+
+        let scan = scanner.scan(source: source, filePath: "/Tests/CallableAndRefSuite.swift", targetName: "AppTests")
+        let errors = scan.diagnostics.filter { $0.code == .indirectRuntimeTrait }
+        #expect(errors.count == 3)
+        #expect(Set(errors.compactMap(\.scopeIdentifier)) == [
+            "AppTests/CallableAndRefSuite/callableValueCoexistingWithFunctionRejected()",
+            "AppTests/CallableAndRefSuite/unappliedFunctionCoexistingWithValueRejected()",
+            "AppTests/CallableAndRefSuite/variadicTrailingClosureRejected()",
+        ])
+    }
+
+    @Test("Preserves runtime detection for unbound instance-method calls")
+    func detectsUnboundInstanceMethodCalls() {
+        let source = """
+        import Simphony
+        import Testing
+
+        struct Gates {
+            func supported() -> ConditionTrait {
+                .runtime(.iOS(17))
+            }
+
+            func labeled(version: Int) -> ConditionTrait {
+                .runtime(.iOS(17))
+            }
+
+            static func standard() -> ConditionTrait {
+                .enabled(if: true)
+            }
+
+            static func standard(_ version: Int) -> ConditionTrait {
+                .runtime(.iOS(17))
+            }
+        }
+
+        func partialBoundHelper() -> ConditionTrait {
+            let bound = Gates.labeled(Gates())
+            return bound(17)
+        }
+
+        struct UnboundMethodSuite {
+            @Test(Gates.supported(Gates())())
+            func unboundZeroArgInstanceMethodRejected() {}
+
+            @Test(partialBoundHelper())
+            func partiallyAppliedInstanceMethodRejected() {}
+
+            @Test(Gates.standard())
+            func staticZeroArgOverloadNoFalsePositive() {}
+        }
+        """
+
+        let scan = scanner.scan(source: source, filePath: "/Tests/UnboundMethodSuite.swift", targetName: "AppTests")
+        let errors = scan.diagnostics.filter { $0.code == .indirectRuntimeTrait }
+        #expect(errors.count == 2)
+        #expect(Set(errors.compactMap(\.scopeIdentifier)) == [
+            "AppTests/UnboundMethodSuite/unboundZeroArgInstanceMethodRejected()",
+            "AppTests/UnboundMethodSuite/partiallyAppliedInstanceMethodRejected()",
+        ])
+    }
 }
