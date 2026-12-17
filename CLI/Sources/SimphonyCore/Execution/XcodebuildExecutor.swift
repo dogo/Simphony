@@ -863,6 +863,8 @@ public struct XcodebuildExecutor: Sendable {
             } else {
                 do {
                     parsedCases = try await xcresultParser.parse(xcresultPath: xcresultURL.path)
+                } catch is CancellationError {
+                    throw CancellationError()
                 } catch {
                     errors.append("Failed to parse xcresult for \(group.runtimeName): \(error)")
                     exitCodes.append(.reportingFailure)
@@ -875,7 +877,9 @@ public struct XcodebuildExecutor: Sendable {
                         duration: Date().timeIntervalSince(groupStart),
                         warnings: warnings,
                         errors: errors,
-                        exitCodes: exitCodes
+                        exitCodes: exitCodes,
+                        derivedDataPath: effectiveDerivedDataPath,
+                        usedIndependentRebuild: usedIndependentRebuild
                     )
                 }
             }
@@ -1057,7 +1061,9 @@ public struct XcodebuildExecutor: Sendable {
                 duration: Date().timeIntervalSince(groupStart),
                 warnings: warnings,
                 errors: errors,
-                exitCodes: exitCodes
+                exitCodes: exitCodes,
+                derivedDataPath: effectiveDerivedDataPath,
+                usedIndependentRebuild: usedIndependentRebuild
             )
         } catch {
             errors.append("Infrastructure error on \(group.runtimeName): \(error.localizedDescription)")
@@ -1071,7 +1077,9 @@ public struct XcodebuildExecutor: Sendable {
                 duration: Date().timeIntervalSince(groupStart),
                 warnings: warnings,
                 errors: errors,
-                exitCodes: exitCodes
+                exitCodes: exitCodes,
+                derivedDataPath: effectiveDerivedDataPath,
+                usedIndependentRebuild: usedIndependentRebuild
             )
         }
     }
@@ -1163,7 +1171,9 @@ public struct XcodebuildExecutor: Sendable {
         duration: Double,
         warnings: [String] = [],
         errors: [String],
-        exitCodes: [SimphonyExitCode]
+        exitCodes: [SimphonyExitCode],
+        derivedDataPath: String = "",
+        usedIndependentRebuild: Bool = false
     ) -> GroupRunOutcome {
         let records = group.testIdentifiers.map { testID in
             let entry = entriesByID[testID]
@@ -1196,8 +1206,8 @@ public struct XcodebuildExecutor: Sendable {
             warnings: warnings,
             errors: errors,
             exitCodes: exitCodes,
-            derivedDataPath: "",
-            usedIndependentRebuild: false,
+            derivedDataPath: derivedDataPath,
+            usedIndependentRebuild: usedIndependentRebuild,
             executionIncomplete: true,
             incompletenessReason: errors.first ?? "runtime group failed"
         )
