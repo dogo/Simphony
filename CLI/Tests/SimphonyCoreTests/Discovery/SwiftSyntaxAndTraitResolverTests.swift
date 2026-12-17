@@ -496,4 +496,47 @@ struct SwiftSyntaxAndTraitResolverTests {
             "AppTests/TrailingClosureSuite/multipleTrailingClosuresRejected()",
         ])
     }
+
+    @Test("Normalizes backtick-escaped labels and recognizes Swift parameter packs as variable-arity")
+    func handlesEscapedLabelsAndParameterPacks() {
+        let source = """
+        import Simphony
+        import Testing
+
+        func escapedLabel(`default`: Int) -> ConditionTrait {
+            .runtime(.iOS(17))
+        }
+
+        func packRuntime<each T>(_ args: repeat each T) -> ConditionTrait {
+            .runtime(.iOS(17))
+        }
+
+        func packStandard<each T>(_ args: repeat each T) -> ConditionTrait {
+            .enabled(if: true)
+        }
+
+        struct EscapedAndPackSuite {
+            @Test(escapedLabel(default: 17))
+            func escapedLabelCallRejected() {}
+
+            @Test(packRuntime(1, true))
+            func multiArgPackCallRejected() {}
+
+            @Test(packRuntime())
+            func emptyPackCallRejected() {}
+
+            @Test(packStandard(1, true))
+            func standardPackNoFalsePositive() {}
+        }
+        """
+
+        let scan = scanner.scan(source: source, filePath: "/Tests/EscapedAndPackSuite.swift", targetName: "AppTests")
+        let errors = scan.diagnostics.filter { $0.code == .indirectRuntimeTrait }
+        #expect(errors.count == 3)
+        #expect(Set(errors.compactMap(\.scopeIdentifier)) == [
+            "AppTests/EscapedAndPackSuite/escapedLabelCallRejected()",
+            "AppTests/EscapedAndPackSuite/multiArgPackCallRejected()",
+            "AppTests/EscapedAndPackSuite/emptyPackCallRejected()",
+        ])
+    }
 }

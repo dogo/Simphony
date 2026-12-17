@@ -506,7 +506,7 @@ private final class SymbolReferenceCollector: SyntaxVisitor {
         let callArguments = extractCallArguments(from: node)
 
         if let declRef = node.calledExpression.as(DeclReferenceExprSyntax.self) {
-            let name = declRef.baseName.text
+            let name = normalizeIdentifier(declRef.baseName.text)
             if !isLocallyShadowed(name) {
                 references.append(
                     .unqualified(name: name, enclosingTypePath: enclosingTypePath, callArguments: callArguments)
@@ -517,7 +517,7 @@ private final class SymbolReferenceCollector: SyntaxVisitor {
         }
 
         if let member = node.calledExpression.as(MemberAccessExprSyntax.self) {
-            let memberName = member.declName.baseName.text
+            let memberName = normalizeIdentifier(member.declName.baseName.text)
             if member.base == nil {
                 references.append(.implicitMember(name: memberName, callArguments: callArguments))
                 walkCallArguments(of: node)
@@ -534,7 +534,7 @@ private final class SymbolReferenceCollector: SyntaxVisitor {
     }
 
     override func visit(_ node: MemberAccessExprSyntax) -> SyntaxVisitorContinueKind {
-        let memberName = node.declName.baseName.text
+        let memberName = normalizeIdentifier(node.declName.baseName.text)
         guard let base = node.base else {
             references.append(.implicitMember(name: memberName, callArguments: nil))
             return .skipChildren
@@ -549,7 +549,7 @@ private final class SymbolReferenceCollector: SyntaxVisitor {
     }
 
     override func visit(_ node: DeclReferenceExprSyntax) -> SyntaxVisitorContinueKind {
-        let name = node.baseName.text
+        let name = normalizeIdentifier(node.baseName.text)
         if !isLocallyShadowed(name) {
             references.append(.unqualified(name: name, enclosingTypePath: enclosingTypePath, callArguments: nil))
         }
@@ -570,12 +570,12 @@ private final class SymbolReferenceCollector: SyntaxVisitor {
     }
 
     private func extractCallArguments(from call: FunctionCallExprSyntax) -> [CallArgumentKind] {
-        var args = call.arguments.map { CallArgumentKind.labeled($0.label?.text ?? "_") }
+        var args = call.arguments.map { CallArgumentKind.labeled(normalizeIdentifier($0.label?.text ?? "_")) }
         if call.trailingClosure != nil {
             args.append(.trailingClosure)
         }
         for trailing in call.additionalTrailingClosures {
-            args.append(.labeled(trailing.label.text))
+            args.append(.labeled(normalizeIdentifier(trailing.label.text)))
         }
         return args
     }
@@ -613,16 +613,33 @@ private final class SymbolReferenceCollector: SyntaxVisitor {
 
     private func extractIdentifierChain(from expr: ExprSyntax) -> [String]? {
         if let declRef = expr.as(DeclReferenceExprSyntax.self) {
-            return [declRef.baseName.text]
+            return [normalizeIdentifier(declRef.baseName.text)]
         }
         if let member = expr.as(MemberAccessExprSyntax.self), let base = member.base {
             guard let prefix = extractIdentifierChain(from: base) else {
                 return nil
             }
-            return prefix + [member.declName.baseName.text]
+            return prefix + [normalizeIdentifier(member.declName.baseName.text)]
         }
         return nil
     }
+}
+
+private func normalizeIdentifier(_ raw: String) -> String {
+    if raw.count >= 2, raw.hasPrefix("`"), raw.hasSuffix("`") {
+        return String(raw.dropFirst().dropLast())
+    }
+    return raw
+}
+
+private func isPackExpansionType(_ type: TypeSyntax) -> Bool {
+    if type.is(PackExpansionTypeSyntax.self) {
+        return true
+    }
+    if let attributed = type.as(AttributedTypeSyntax.self) {
+        return isPackExpansionType(attributed.baseType)
+    }
+    return false
 }
 
 private func collectSymbolReferences(
@@ -764,7 +781,7 @@ private final class TestSyntaxVisitor: SyntaxVisitor {
             }
             declarations.append(
                 ScannedDeclaration(
-                    id: TraitSymbolID(ownerPath: typePathStack, name: ident.identifier.text, kind: .value),
+                    id: TraitSymbolID(ownerPath: typePathStack, name: normalizeIdentifier(ident.identifier.text), kind: .value),
                     hasDirectRuntimeCall: hasRuntimeCall,
                     dependencies: deps
                 )
@@ -780,15 +797,15 @@ private final class TestSyntaxVisitor: SyntaxVisitor {
                 var parameterNames: Set<String> = []
                 var parameterDescriptors: [FunctionParameterDescriptor] = []
                 for param in node.signature.parameterClause.parameters {
-                    let localName = (param.secondName ?? param.firstName).text
+                    let localName = normalizeIdentifier((param.secondName ?? param.firstName).text)
                     if localName != "_" {
                         parameterNames.insert(localName)
                     }
                     parameterDescriptors.append(
                         FunctionParameterDescriptor(
-                            label: param.firstName.text,
+                            label: normalizeIdentifier(param.firstName.text),
                             hasDefault: param.defaultValue != nil,
-                            isVariadic: param.ellipsis != nil
+                            isVariadic: param.ellipsis != nil || isPackExpansionType(param.type)
                         )
                     )
                 }
@@ -801,7 +818,7 @@ private final class TestSyntaxVisitor: SyntaxVisitor {
                     ScannedDeclaration(
                         id: TraitSymbolID(
                             ownerPath: typePathStack,
-                            name: node.name.text,
+                            name: normalizeIdentifier(node.name.text),
                             kind: .function(parameterDescriptors)
                         ),
                         hasDirectRuntimeCall: hasRuntimeCall,
