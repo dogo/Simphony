@@ -116,6 +116,7 @@ public struct CoverageCollector: Sendable {
         var perRuntimeArtifacts: [PerRuntimeCoverageArtifact] = []
         var collectedArchives: [[String: [LineCoverage]]] = []
         var combinedTargetMembership: [String: Set<String>] = [:]
+        var contentAvailabilitySupported = true
 
         for input in inputs {
             try Task.checkCancellation()
@@ -138,43 +139,49 @@ public struct CoverageCollector: Sendable {
                 continue
             }
 
-            let availability: XCResultContentAvailability
-            do {
-                availability = try await merger.contentAvailability(xcresultPath: xcresultPath)
-            } catch is CancellationError {
-                throw CancellationError()
-            } catch {
-                missingRuntimes.append(input.runtimeName)
-                partialReasons.append("coverage-error: \(input.runtimeName)")
-                errors.append("Failed to inspect coverage availability for \(input.runtimeName): \(error)")
-                runtimeSummaries.append(
-                    RuntimeCoverageSummary(
-                        runtimeVersion: input.runtimeVersion,
-                        runtimeName: input.runtimeName,
-                        hasCoverage: false,
-                        coveredLines: 0,
-                        executableLines: 0,
-                        reportPath: nil
+            if contentAvailabilitySupported {
+                let availability: XCResultContentAvailability?
+                do {
+                    availability = try await merger.contentAvailability(xcresultPath: xcresultPath)
+                } catch is CancellationError {
+                    throw CancellationError()
+                } catch XCResultMergeError.unsupportedCommand {
+                    // Xcode 16.0-16.2 lacks `xcresulttool get content-availability`; fall back directly to `xccov`.
+                    contentAvailabilitySupported = false
+                    availability = nil
+                } catch {
+                    missingRuntimes.append(input.runtimeName)
+                    partialReasons.append("coverage-error: \(input.runtimeName)")
+                    errors.append("Failed to inspect coverage availability for \(input.runtimeName): \(error)")
+                    runtimeSummaries.append(
+                        RuntimeCoverageSummary(
+                            runtimeVersion: input.runtimeVersion,
+                            runtimeName: input.runtimeName,
+                            hasCoverage: false,
+                            coveredLines: 0,
+                            executableLines: 0,
+                            reportPath: nil
+                        )
                     )
-                )
-                continue
-            }
+                    continue
+                }
 
-            guard availability.hasCoverage else {
-                missingRuntimes.append(input.runtimeName)
-                partialReasons.append("missing-coverage: \(input.runtimeName)")
-                errors.append("Coverage data is missing in xcresult for \(input.runtimeName) (hasCoverage: false).")
-                runtimeSummaries.append(
-                    RuntimeCoverageSummary(
-                        runtimeVersion: input.runtimeVersion,
-                        runtimeName: input.runtimeName,
-                        hasCoverage: false,
-                        coveredLines: 0,
-                        executableLines: 0,
-                        reportPath: nil
+                if let availability, !availability.hasCoverage {
+                    missingRuntimes.append(input.runtimeName)
+                    partialReasons.append("missing-coverage: \(input.runtimeName)")
+                    errors.append("Coverage data is missing in xcresult for \(input.runtimeName) (hasCoverage: false).")
+                    runtimeSummaries.append(
+                        RuntimeCoverageSummary(
+                            runtimeVersion: input.runtimeVersion,
+                            runtimeName: input.runtimeName,
+                            hasCoverage: false,
+                            coveredLines: 0,
+                            executableLines: 0,
+                            reportPath: nil
+                        )
                     )
-                )
-                continue
+                    continue
+                }
             }
 
             let rawArchive: [String: [LineCoverage]]

@@ -617,4 +617,78 @@ struct CoverageAndMergerTests {
         #expect(result.hasCollectionErrors == true)
         #expect(result.errors.contains { $0.contains("unverified") || $0.contains("DerivedData-scoped") })
     }
+
+    @Test("Falls back to direct xccov extraction when xcresulttool get content-availability is unsupported (Xcode 16.0-16.2)")
+    func fallsBackWhenContentAvailabilityIsUnsupported() async throws {
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("simphony-pre163-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let archiveJSON = """
+        {
+          "/repo/Sources/App.swift": [
+            {"line": 1, "isExecutable": true, "executionCount": 2},
+            {"line": 2, "isExecutable": true, "executionCount": 1}
+          ]
+        }
+        """
+
+        let pre163Error = "Error: Unexpected argument 'content-availability'\nUsage: xcresulttool get <subcommand>\n"
+
+        // Case 1: content-availability unsupported, xccov succeeds -> valid coverage collected with zero errors.
+        let validRunner = StubProcessRunner { _, args in
+            if args.starts(with: ["xcresulttool", "get", "content-availability"]) {
+                return ProcessOutput(exitCode: 64, stdout: Data(), stderr: Data(pre163Error.utf8))
+            }
+            if args.starts(with: ["xccov", "view", "--archive", "--json"]) {
+                return ProcessOutput(exitCode: 0, stdout: Data(archiveJSON.utf8), stderr: Data())
+            }
+            if args.starts(with: ["xccov", "view", "--report", "--json"]) {
+                return ProcessOutput(exitCode: 0, stdout: Data(#"{"targets":[]}"#.utf8), stderr: Data())
+            }
+            return ProcessOutput(exitCode: 1, stdout: Data(), stderr: Data())
+        }
+
+        let validResult = try await CoverageCollector(processRunner: validRunner).collect(
+            inputs: [
+                RuntimeCoverageInput(
+                    runtimeVersion: OSVersion(major: 17, minor: 0),
+                    runtimeName: "iOS 17.0",
+                    slug: "ios-17.0",
+                    xcresultPath: "/tmp/ios-17.0.xcresult"
+                ),
+            ],
+            coverageRuntimesDirectory: tempDir
+        )
+        #expect(validResult.hasCollectionErrors == false)
+        #expect(validResult.combined.isPartial == false)
+        #expect(validResult.combined.coveredLines == 2)
+        #expect(validResult.combined.executableLines == 2)
+
+        // Case 2: content-availability unsupported AND bundle actually lacks coverage -> still fails closed.
+        let missingCovRunner = StubProcessRunner { _, args in
+            if args.starts(with: ["xcresulttool", "get", "content-availability"]) {
+                return ProcessOutput(exitCode: 64, stdout: Data(), stderr: Data(pre163Error.utf8))
+            }
+            if args.starts(with: ["xccov", "view", "--archive", "--json"]) {
+                return ProcessOutput(exitCode: 1, stdout: Data(), stderr: Data("Error: No coverage data in bundle".utf8))
+            }
+            return ProcessOutput(exitCode: 1, stdout: Data(), stderr: Data())
+        }
+
+        let missingResult = try await CoverageCollector(processRunner: missingCovRunner).collect(
+            inputs: [
+                RuntimeCoverageInput(
+                    runtimeVersion: OSVersion(major: 17, minor: 0),
+                    runtimeName: "iOS 17.0",
+                    slug: "ios-17.0",
+                    xcresultPath: "/tmp/ios-17.0.xcresult"
+                ),
+            ],
+            coverageRuntimesDirectory: tempDir
+        )
+        #expect(missingResult.hasCollectionErrors == true)
+        #expect(missingResult.hasValidCoverage == false)
+        #expect(missingResult.combined.isPartial == true)
+    }
 }

@@ -31,6 +31,7 @@ public struct XCResultContentAvailability: Sendable, Hashable, Codable {
 
 public enum XCResultMergeError: Error, Sendable, Equatable, CustomStringConvertible {
     case toolFailed(String)
+    case unsupportedCommand(String)
     case decodingFailed(String)
     case copyFailed(String)
     case cleanupFailed(String)
@@ -39,6 +40,8 @@ public enum XCResultMergeError: Error, Sendable, Equatable, CustomStringConverti
         switch self {
         case let .toolFailed(reason):
             "xcresulttool failed: \(reason)"
+        case let .unsupportedCommand(reason):
+            "xcresulttool subcommand not supported by installed Xcode: \(reason)"
         case let .decodingFailed(reason):
             "Failed to decode xcresulttool output: \(reason)"
         case let .copyFailed(reason):
@@ -123,15 +126,30 @@ public struct XCResultMerger: Sendable {
         let args = XcodebuildCommandBuilder.xcresultContentAvailabilityArguments(xcresultPath: xcresultPath)
         let output = try await processRunner.run(executable: xcrunPath, arguments: args)
         guard output.exitCode == 0 else {
-            let reason = output.stderrString.trimmingCharacters(in: .whitespacesAndNewlines)
-            let fallback = output.stdoutString.trimmingCharacters(in: .whitespacesAndNewlines)
-            throw XCResultMergeError.toolFailed(reason.isEmpty ? fallback : reason)
+            let stderr = output.stderrString.trimmingCharacters(in: .whitespacesAndNewlines)
+            let stdout = output.stdoutString.trimmingCharacters(in: .whitespacesAndNewlines)
+            let message = stderr.isEmpty ? stdout : stderr
+            if Self.isUnsupportedSubcommand(exitCode: output.exitCode, message: message) {
+                throw XCResultMergeError.unsupportedCommand(message)
+            }
+            throw XCResultMergeError.toolFailed(message)
         }
         do {
             return try JSONDecoder().decode(XCResultContentAvailability.self, from: output.stdout)
         } catch {
             throw XCResultMergeError.decodingFailed(error.localizedDescription)
         }
+    }
+
+    private static func isUnsupportedSubcommand(exitCode: Int32, message: String) -> Bool {
+        let lowered = message.lowercased()
+        if lowered.contains("unexpected argument")
+            || lowered.contains("unknown subcommand")
+            || lowered.contains("unknown command")
+            || lowered.contains("usage: xcresulttool get") {
+            return true
+        }
+        return exitCode == 64 && lowered.contains("content-availability")
     }
 
     private static func removeItemIfPresent(atPath path: String) throws {
