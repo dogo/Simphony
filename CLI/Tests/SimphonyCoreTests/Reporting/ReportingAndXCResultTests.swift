@@ -154,4 +154,67 @@ struct ReportingAndXCResultTests {
         let roundTripped = try JSONDecoder().decode(SimphonyReport.self, from: report.encodePrettyJSON())
         #expect(roundTripped == report)
     }
+
+    @Test("JUnit distinguishes multiple missing runtime constraints and emits infrastructure error on global failure")
+    func junitDistinguishesMissingRuntimesAndGlobalFailures() {
+        let missingReport = SimphonyReport(
+            validationMode: .validated,
+            scheme: "AppTests",
+            buildConfiguration: "Debug",
+            exitCode: .incompleteCoverage,
+            totalDurationSeconds: 0.5,
+            runtimes: [],
+            tests: [
+                TestExecutionRecord(
+                    identifier: "AppTests/Suite/dual()",
+                    target: "AppTests",
+                    suite: "Suite",
+                    requestedConstraints: ["iOS 17", "iOS 18"],
+                    effectiveRuntime: nil,
+                    missingConstraint: "iOS 17",
+                    destination: nil,
+                    status: .missingRuntime,
+                    durationSeconds: 0,
+                    diagnostics: ["Runtime 'iOS 17' is not installed."]
+                ),
+                TestExecutionRecord(
+                    identifier: "AppTests/Suite/dual()",
+                    target: "AppTests",
+                    suite: "Suite",
+                    requestedConstraints: ["iOS 17", "iOS 18"],
+                    effectiveRuntime: nil,
+                    missingConstraint: "iOS 18",
+                    destination: nil,
+                    status: .missingRuntime,
+                    durationSeconds: 0,
+                    diagnostics: ["Runtime 'iOS 18' is not installed."]
+                ),
+            ],
+            missingRequirements: [],
+            errors: []
+        )
+
+        let missingXML = JUnitReportFormatter().format(missingReport)
+        #expect(missingXML.contains(#"name="AppTests [missing-runtime: iOS 17]""#))
+        #expect(missingXML.contains(#"name="AppTests [missing-runtime: iOS 18]""#))
+        #expect(missingXML.contains(#"name="dual() [missing-runtime: iOS 17]""#))
+        #expect(missingXML.contains(#"name="dual() [missing-runtime: iOS 18]""#))
+
+        let globalFailureReport = SimphonyReport(
+            validationMode: .provisional,
+            scheme: "AppTests",
+            buildConfiguration: "Debug",
+            exitCode: .buildFailure,
+            totalDurationSeconds: 1.2,
+            runtimes: [],
+            tests: [],
+            missingRequirements: [],
+            errors: ["xcodebuild build-for-testing failed with exit code 65."]
+        )
+
+        let globalXML = JUnitReportFormatter().format(globalFailureReport)
+        #expect(globalXML.contains(#"tests="1" failures="0" errors="1""#))
+        #expect(globalXML.contains(#"name="Simphony [infrastructure]""#))
+        #expect(globalXML.contains(#"<error message="xcodebuild build-for-testing failed with exit code 65.">"#))
+    }
 }

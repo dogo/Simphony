@@ -127,6 +127,7 @@ public struct SimphonyConfiguration: Sendable, Hashable {
     public let reuseBuild: Bool
     public let reportFormats: [ReportFormat]
     public let outputDirectory: String
+    public let outputDirectoryExplicitlyConfigured: Bool
     public let onlyTesting: [String]
     public let skipTesting: [String]
     public let verbose: Bool
@@ -146,6 +147,7 @@ public struct SimphonyConfiguration: Sendable, Hashable {
         reuseBuild: Bool = true,
         reportFormats: [ReportFormat] = [.console, .json, .junit],
         outputDirectory: String = ".simphony/results",
+        outputDirectoryExplicitlyConfigured: Bool = false,
         onlyTesting: [String] = [],
         skipTesting: [String] = [],
         verbose: Bool = false,
@@ -164,6 +166,7 @@ public struct SimphonyConfiguration: Sendable, Hashable {
         self.reuseBuild = reuseBuild
         self.reportFormats = reportFormats
         self.outputDirectory = outputDirectory
+        self.outputDirectoryExplicitlyConfigured = outputDirectoryExplicitlyConfigured
         self.onlyTesting = onlyTesting
         self.skipTesting = skipTesting
         self.verbose = verbose
@@ -316,6 +319,7 @@ public struct ConfigurationLoader: Sendable {
         }
 
         let outputDirectory = overrides.outputDirectory ?? yamlDoc?.report?.output ?? ".simphony/results"
+        let outputDirectoryExplicitlyConfigured = overrides.outputDirectory != nil || yamlDoc?.report?.output != nil
 
         return SimphonyConfiguration(
             container: container,
@@ -331,6 +335,7 @@ public struct ConfigurationLoader: Sendable {
             reuseBuild: reuseBuild,
             reportFormats: formats,
             outputDirectory: outputDirectory,
+            outputDirectoryExplicitlyConfigured: outputDirectoryExplicitlyConfigured,
             onlyTesting: overrides.onlyTesting,
             skipTesting: overrides.skipTesting,
             verbose: overrides.verbose,

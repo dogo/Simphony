@@ -687,4 +687,351 @@ struct XcodebuildExecutorTests {
         #expect(outcome.report.warnings.contains { $0.contains("Duplicate xcresult entries") })
         #expect(outcome.report.warnings.contains { $0.contains("Unexpected test") })
     }
+
+    @Test("Fails scheduled test skipped by Simphony .runtime(...) while allowing deliberate skips")
+    func reconcilesSimphonyRuntimeSkipVsDeliberateSkip() async throws {
+        let tempOut = FileManager.default.temporaryDirectory
+            .appendingPathComponent("simphony-exec-skip-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: tempOut) }
+
+        let catalog = makeCatalog(versions: [
+            OSVersion(major: 17, minor: 0),
+            OSVersion(major: 27, minor: 3),
+        ])
+
+        let enumJSON = """
+        {
+          "errors": [],
+          "values": [
+            {
+              "testPlan": "PoC1FixtureTests",
+              "enabledTests": [
+                { "identifier": "PoC1FixtureExtraTests/ExtraTargetTests/secondTargetIOS17()" },
+                { "identifier": "PoC1FixtureExtraTests/ExtraTargetTests/secondTargetIOS27_3()" }
+              ],
+              "disabledTests": []
+            }
+          ]
+        }
+        """
+
+        // On iOS 17.0: deliberate skip (.disabled) -> stays .skipped.
+        // On iOS 27.3: skipped by Simphony RuntimeConstraint -> MUST become executionError (exit 5)!
+        let ios17SkipJSON = """
+        {
+          "testNodes": [
+            {
+              "name": "PoC1FixtureExtraTests",
+              "nodeType": "Unit test bundle",
+              "children": [
+                {
+                  "name": "secondTargetIOS17",
+                  "nodeIdentifier": "ExtraTargetTests/secondTargetIOS17()",
+                  "nodeType": "Test Case",
+                  "result": "Skipped",
+                  "durationInSeconds": 0.0,
+                  "children": [
+                    { "name": "Temporarily disabled in CI", "nodeType": "Skip Message" }
+                  ]
+                }
+              ]
+            }
+          ]
+        }
+        """
+
+        let ios27SimphonySkipJSON = """
+        {
+          "testNodes": [
+            {
+              "name": "PoC1FixtureExtraTests",
+              "nodeType": "Unit test bundle",
+              "children": [
+                {
+                  "name": "secondTargetIOS27_3",
+                  "nodeIdentifier": "ExtraTargetTests/secondTargetIOS27_3()",
+                  "nodeType": "Test Case",
+                  "result": "Skipped",
+                  "durationInSeconds": 0.0,
+                  "children": [
+                    { "name": "Requires runtime [iOS 18] (current: iOS 27.3.0)", "nodeType": "Skip Message" }
+                  ]
+                }
+              ]
+            }
+          ]
+        }
+        """
+
+        let runner = RecordingMockProcessRunner { executable, args in
+            if executable.hasSuffix("xcrun"), args.first == "xcresulttool" {
+                let path = args.last ?? ""
+                let json = path.contains("ios-17.0") ? ios17SkipJSON : ios27SimphonySkipJSON
+                return ProcessOutput(exitCode: 0, stdout: Data(json.utf8), stderr: Data())
+            }
+            if args.contains("-enumerate-tests"),
+               let idx = args.firstIndex(of: "-test-enumeration-output-path"),
+               idx + 1 < args.count {
+                try Data(enumJSON.utf8).write(to: URL(fileURLWithPath: args[idx + 1]))
+                return ProcessOutput(exitCode: 0, stdout: Data(), stderr: Data())
+            }
+            if args.first == "test-without-building",
+               let idx = args.firstIndex(of: "-resultBundlePath"),
+               idx + 1 < args.count {
+                try FileManager.default.createDirectory(
+                    at: URL(fileURLWithPath: args[idx + 1]),
+                    withIntermediateDirectories: true
+                )
+                return ProcessOutput(exitCode: 0, stdout: Data(), stderr: Data())
+            }
+            return ProcessOutput(exitCode: 0, stdout: Data(), stderr: Data())
+        }
+
+        let executor = XcodebuildExecutor(
+            processRunner: runner,
+            catalogProvider: StaticCatalogProvider(catalog: catalog),
+            destinationProvider: StaticDestinationProvider(eligibility: nil)
+        )
+
+        let config = SimphonyConfiguration(
+            container: .project(Self.poc1ProjectPath),
+            scheme: "PoC1FixtureTests",
+            outputDirectory: tempOut.path,
+            onlyTesting: ["PoC1FixtureExtraTests"]
+        )
+
+        let outcome = try await executor.execute(configuration: config)
+        #expect(outcome.exitCode == .executionFailure)
+        #expect(outcome.report.totals.skipped == 1)
+        #expect(outcome.report.totals.executionError == 1)
+        #expect(outcome.report.errors.contains { $0.contains("skipped by Simphony .runtime(...)") })
+    }
+
+    @Test("Avoids rebuilding primary destination under reuseBuild=false and re-enumerates rebuilt destination")
+    func noReuseBuildAvoidsPrimaryRebuildAndReEnumerates() async throws {
+        let tempOut = FileManager.default.temporaryDirectory
+            .appendingPathComponent("simphony-exec-noreuse-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: tempOut) }
+
+        let catalog = makeCatalog(versions: [
+            OSVersion(major: 17, minor: 0),
+            OSVersion(major: 27, minor: 3),
+        ])
+
+        let enumJSON = """
+        {
+          "errors": [],
+          "values": [
+            {
+              "testPlan": "PoC1FixtureTests",
+              "enabledTests": [
+                { "identifier": "PoC1FixtureExtraTests/ExtraTargetTests/secondTargetIOS17()" },
+                { "identifier": "PoC1FixtureExtraTests/ExtraTargetTests/secondTargetIOS27_3()" }
+              ],
+              "disabledTests": []
+            }
+          ]
+        }
+        """
+
+        let ios17ResultJSON = """
+        {
+          "testNodes": [
+            {
+              "name": "PoC1FixtureExtraTests",
+              "nodeType": "Unit test bundle",
+              "children": [
+                {
+                  "name": "secondTargetIOS17",
+                  "nodeIdentifier": "ExtraTargetTests/secondTargetIOS17()",
+                  "nodeType": "Test Case",
+                  "result": "Passed",
+                  "durationInSeconds": 0.01
+                }
+              ]
+            }
+          ]
+        }
+        """
+
+        let ios27ResultJSON = """
+        {
+          "testNodes": [
+            {
+              "name": "PoC1FixtureExtraTests",
+              "nodeType": "Unit test bundle",
+              "children": [
+                {
+                  "name": "secondTargetIOS27_3",
+                  "nodeIdentifier": "ExtraTargetTests/secondTargetIOS27_3()",
+                  "nodeType": "Test Case",
+                  "result": "Passed",
+                  "durationInSeconds": 0.01
+                }
+              ]
+            }
+          ]
+        }
+        """
+
+        let runner = RecordingMockProcessRunner { executable, args in
+            if executable.hasSuffix("xcrun"), args.first == "xcresulttool" {
+                let path = args.last ?? ""
+                let json = path.contains("ios-17.0") ? ios17ResultJSON : ios27ResultJSON
+                return ProcessOutput(exitCode: 0, stdout: Data(json.utf8), stderr: Data())
+            }
+            if args.contains("-enumerate-tests"),
+               let idx = args.firstIndex(of: "-test-enumeration-output-path"),
+               idx + 1 < args.count {
+                try Data(enumJSON.utf8).write(to: URL(fileURLWithPath: args[idx + 1]))
+                return ProcessOutput(exitCode: 0, stdout: Data(), stderr: Data())
+            }
+            if args.first == "test-without-building",
+               let idx = args.firstIndex(of: "-resultBundlePath"),
+               idx + 1 < args.count {
+                try FileManager.default.createDirectory(
+                    at: URL(fileURLWithPath: args[idx + 1]),
+                    withIntermediateDirectories: true
+                )
+                return ProcessOutput(exitCode: 0, stdout: Data(), stderr: Data())
+            }
+            return ProcessOutput(exitCode: 0, stdout: Data(), stderr: Data())
+        }
+
+        let executor = XcodebuildExecutor(
+            processRunner: runner,
+            catalogProvider: StaticCatalogProvider(catalog: catalog),
+            destinationProvider: StaticDestinationProvider(eligibility: nil)
+        )
+
+        let config = SimphonyConfiguration(
+            container: .project(Self.poc1ProjectPath),
+            scheme: "PoC1FixtureTests",
+            reuseBuild: false,
+            outputDirectory: tempOut.path,
+            onlyTesting: ["PoC1FixtureExtraTests"]
+        )
+
+        let outcome = try await executor.execute(configuration: config)
+        #expect(outcome.exitCode == .success)
+
+        let buildCommands = runner.commands.filter { $0.contains("build-for-testing") }
+        let enumCommands = runner.commands.filter { $0.contains("-enumerate-tests") }
+        // Primary destination (iOS 27.3) built once + secondary destination (iOS 17.0) built once = 2 builds (NOT 3).
+        #expect(buildCommands.count == 2)
+        // Initial enumeration on primary + re-enumeration after rebuilding iOS 17.0 = 2 enumerations.
+        #expect(enumCommands.count == 2)
+    }
+
+    @Test("Rejects concurrent invocation on the same output directory via exclusive lock")
+    func rejectsConcurrentRunOnLockedOutputDirectory() async throws {
+        let tempOut = FileManager.default.temporaryDirectory
+            .appendingPathComponent("simphony-exec-lock-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tempOut, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempOut) }
+
+        let heldLock = try OutputDirectoryLock.acquire(in: tempOut)
+        defer { heldLock.release() }
+
+        let executor = XcodebuildExecutor(
+            processRunner: RecordingMockProcessRunner { _, _ in
+                ProcessOutput(exitCode: 0, stdout: Data(), stderr: Data())
+            },
+            catalogProvider: StaticCatalogProvider(catalog: makeCatalog(versions: [OSVersion(major: 27, minor: 3)])),
+            destinationProvider: StaticDestinationProvider(eligibility: nil)
+        )
+
+        let config = SimphonyConfiguration(
+            container: .project(Self.poc1ProjectPath),
+            scheme: "PoC1FixtureTests",
+            outputDirectory: tempOut.path,
+            onlyTesting: ["PoC1FixtureExtraTests"]
+        )
+
+        await #expect(throws: OutputDirectoryLockError.alreadyLocked(directory: tempOut.standardizedFileURL.path)) {
+            try await executor.execute(configuration: config)
+        }
+    }
+
+    @Test("Keeps report.json exit code consistent and preserves error precedence when junit.xml write fails")
+    func transactionalReportWritingPreservesPrecedenceAndConsistency() async throws {
+        let tempOut = FileManager.default.temporaryDirectory
+            .appendingPathComponent("simphony-exec-tx-\(UUID().uuidString)", isDirectory: true)
+        // Create junit.xml as a directory so writing junit.xml deterministically fails.
+        try FileManager.default.createDirectory(
+            at: tempOut.appendingPathComponent("junit.xml", isDirectory: true),
+            withIntermediateDirectories: true
+        )
+        defer { try? FileManager.default.removeItem(at: tempOut) }
+
+        // Only iOS 27.3 installed -> missing iOS 17 under fail policy -> exit 3 MUST win over exit 7 (reporting failure)!
+        let catalog = makeCatalog(versions: [OSVersion(major: 27, minor: 3)])
+        let enumJSON = """
+        {
+          "errors": [],
+          "values": [
+            {
+              "testPlan": "PoC1FixtureTests",
+              "enabledTests": [
+                { "identifier": "PoC1FixtureExtraTests/ExtraTargetTests/secondTargetIOS17()" },
+                { "identifier": "PoC1FixtureExtraTests/ExtraTargetTests/secondTargetIOS27_3()" }
+              ],
+              "disabledTests": []
+            }
+          ]
+        }
+        """
+
+        let runner = RecordingMockProcessRunner { _, args in
+            if args.contains("-enumerate-tests"),
+               let idx = args.firstIndex(of: "-test-enumeration-output-path"),
+               idx + 1 < args.count {
+                try Data(enumJSON.utf8).write(to: URL(fileURLWithPath: args[idx + 1]))
+                return ProcessOutput(exitCode: 0, stdout: Data(), stderr: Data())
+            }
+            return ProcessOutput(exitCode: 0, stdout: Data(), stderr: Data())
+        }
+
+        let executor = XcodebuildExecutor(
+            processRunner: runner,
+            catalogProvider: StaticCatalogProvider(catalog: catalog),
+            destinationProvider: StaticDestinationProvider(eligibility: nil)
+        )
+
+        let config = SimphonyConfiguration(
+            container: .project(Self.poc1ProjectPath),
+            scheme: "PoC1FixtureTests",
+            missingRuntimePolicy: .fail,
+            outputDirectory: tempOut.path,
+            onlyTesting: ["PoC1FixtureExtraTests"]
+        )
+
+        let outcome = try await executor.execute(configuration: config)
+        // Precedence: 3 (runtimeUnavailable) > 7 (reportingFailure), NOT generic 5!
+        #expect(outcome.exitCode == .runtimeUnavailable)
+        #expect(outcome.report.errors.contains { $0.contains("Failed to write reports") })
+
+        let persistedData = try Data(contentsOf: tempOut.appendingPathComponent("report.json"))
+        let persistedReport = try JSONDecoder().decode(SimphonyReport.self, from: persistedData)
+        #expect(persistedReport.exitCode == SimphonyExitCode.runtimeUnavailable.rawValue)
+        #expect(persistedReport.errors == outcome.report.errors)
+    }
+
+    @Test("Cancelling SystemProcessRunner terminates running subprocess and throws CancellationError")
+    func cancellingProcessRunnerTerminatesChildProcess() async throws {
+        let start = Date()
+        let task = Task {
+            try await SystemProcessRunner().run(executable: "/bin/sleep", arguments: ["30"])
+        }
+
+        try await Task.sleep(for: .milliseconds(100))
+        task.cancel()
+
+        await #expect(throws: CancellationError.self) {
+            _ = try await task.value
+        }
+
+        let elapsed = Date().timeIntervalSince(start)
+        #expect(elapsed < 5.0)
+    }
 }

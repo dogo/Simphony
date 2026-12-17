@@ -25,6 +25,7 @@ public struct TestExecutionRecord: Sendable, Hashable, Codable {
     public let suite: String
     public let requestedConstraints: [String]
     public let effectiveRuntime: OSVersion?
+    public let missingConstraint: String?
     public let destination: ReportedDestination?
     public let status: ReportedTestStatus
     public let durationSeconds: Double
@@ -36,6 +37,7 @@ public struct TestExecutionRecord: Sendable, Hashable, Codable {
         suite: String,
         requestedConstraints: [String],
         effectiveRuntime: OSVersion?,
+        missingConstraint: String? = nil,
         destination: ReportedDestination?,
         status: ReportedTestStatus,
         durationSeconds: Double,
@@ -46,6 +48,7 @@ public struct TestExecutionRecord: Sendable, Hashable, Codable {
         self.suite = suite
         self.requestedConstraints = requestedConstraints
         self.effectiveRuntime = effectiveRuntime
+        self.missingConstraint = missingConstraint
         self.destination = destination
         self.status = status
         self.durationSeconds = durationSeconds

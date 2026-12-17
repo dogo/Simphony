@@ -29,6 +29,7 @@ public struct XcodebuildExecutor: Sendable {
     private let inventoryParser: XcodeInventoryParser
     private let xcresultParser: XCResultParser
     private let xcodebuildPath: String
+    private let verboseLogger: (@Sendable (String) -> Void)?
 
     public init(
         processRunner: any ProcessRunning = SystemProcessRunner(),
@@ -38,7 +39,8 @@ public struct XcodebuildExecutor: Sendable {
         planner: ExecutionPlanner = ExecutionPlanner(),
         inventoryParser: XcodeInventoryParser = XcodeInventoryParser(),
         xcresultParser: XCResultParser? = nil,
-        xcodebuildPath: String = "/usr/bin/xcodebuild"
+        xcodebuildPath: String = "/usr/bin/xcodebuild",
+        verboseLogger: (@Sendable (String) -> Void)? = nil
     ) {
         self.processRunner = processRunner
         self.discoveryService = discoveryService
@@ -49,26 +51,42 @@ public struct XcodebuildExecutor: Sendable {
         self.inventoryParser = inventoryParser
         self.xcresultParser = xcresultParser ?? XCResultParser(processRunner: processRunner)
         self.xcodebuildPath = xcodebuildPath
+        self.verboseLogger = verboseLogger
+    }
+
+    private func logVerbose(_ configuration: SimphonyConfiguration, _ message: String) {
+        guard configuration.verbose else { return }
+        verboseLogger?("[simphony] \(message)")
     }
 
     public func execute(configuration: SimphonyConfiguration) async throws -> ExecutionOutcome {
         let startTime = Date()
         let fileManager = FileManager.default
         let outputDir = URL(fileURLWithPath: configuration.outputDirectory).standardizedFileURL
+        try fileManager.createDirectory(at: outputDir, withIntermediateDirectories: true)
+
+        let outputLock = try OutputDirectoryLock.acquire(in: outputDir)
+        defer { outputLock.release() }
+
+        let runID = String(UUID().uuidString.prefix(8)).lowercased()
         let logsDir = outputDir.appendingPathComponent("logs", isDirectory: true)
         let xcresultsDir = outputDir.appendingPathComponent("xcresults", isDirectory: true)
-        let tmpDir = outputDir.appendingPathComponent("tmp", isDirectory: true)
+        let tmpDir = outputDir.appendingPathComponent("tmp/run-\(runID)", isDirectory: true)
 
         try fileManager.createDirectory(at: logsDir, withIntermediateDirectories: true)
         try fileManager.createDirectory(at: xcresultsDir, withIntermediateDirectories: true)
         try fileManager.createDirectory(at: tmpDir, withIntermediateDirectories: true)
 
+        logVerbose(configuration, "Loading simulator catalog and scheme destinations for '\(configuration.scheme)'...")
         let catalog = try await catalogProvider.loadCatalog()
         let eligibleUDIDs = try? await destinationProvider.eligibleDestinations(
             container: configuration.container,
             scheme: configuration.scheme,
             configuration: configuration.buildConfiguration
         )?.compatibleSimulatorUDIDs
+        if let eligibleUDIDs {
+            logVerbose(configuration, "Scheme '\(configuration.scheme)' eligible simulator UDIDs: \(eligibleUDIDs.count)")
+        }
 
         let provisionalDiscovery = try discoveryService.discoverProvisional(
             container: configuration.container,
@@ -115,7 +133,7 @@ public struct XcodebuildExecutor: Sendable {
                 : fallbackProvisionalPlan.missingRequirements.map {
                     "Missing required runtime '\($0.requestedConstraint)' for \($0.testIdentifiers.count) test(s)."
                 }
-            return try finalizeEarly(
+            return finalizeEarly(
                 plan: fallbackProvisionalPlan,
                 configuration: configuration,
                 outputDir: outputDir,
@@ -136,11 +154,24 @@ public struct XcodebuildExecutor: Sendable {
             destinationUDID: buildDestinationUDID
         )
 
-        let buildOutput = try await processRunner.run(executable: xcodebuildPath, arguments: buildArgs)
-        try writeCombinedLog(buildOutput, to: buildLogURL)
+        logVerbose(configuration, "Running xcodebuild build-for-testing on destination \(buildDestinationUDID)...")
+        let buildOutput: ProcessOutput
+        do {
+            buildOutput = try await processRunner.run(executable: xcodebuildPath, arguments: buildArgs)
+        } catch is CancellationError {
+            return finalizeEarly(
+                plan: fallbackProvisionalPlan,
+                configuration: configuration,
+                outputDir: outputDir,
+                exitCode: .interrupted,
+                errors: ["Execution interrupted during build-for-testing."],
+                startTime: startTime
+            )
+        }
+        try? writeCombinedLog(buildOutput, to: buildLogURL)
 
         guard buildOutput.exitCode == 0 else {
-            return try finalizeEarly(
+            return finalizeEarly(
                 plan: fallbackProvisionalPlan,
                 configuration: configuration,
                 outputDir: outputDir,
@@ -162,12 +193,25 @@ public struct XcodebuildExecutor: Sendable {
             destinationUDID: buildDestinationUDID,
             outputPath: enumerationPath
         )
-        let enumOutput = try await processRunner.run(executable: xcodebuildPath, arguments: enumArgs)
+        logVerbose(configuration, "Enumerating authoritative tests via xcodebuild -enumerate-tests...")
+        let enumOutput: ProcessOutput
+        do {
+            enumOutput = try await processRunner.run(executable: xcodebuildPath, arguments: enumArgs)
+        } catch is CancellationError {
+            return finalizeEarly(
+                plan: fallbackProvisionalPlan,
+                configuration: configuration,
+                outputDir: outputDir,
+                exitCode: .interrupted,
+                errors: ["Execution interrupted during test enumeration."],
+                startTime: startTime
+            )
+        }
         let enumLogURL = logsDir.appendingPathComponent("enumerate.log")
-        try writeCombinedLog(enumOutput, to: enumLogURL)
+        try? writeCombinedLog(enumOutput, to: enumLogURL)
 
         guard enumOutput.exitCode == 0, fileManager.fileExists(atPath: enumerationPath) else {
-            return try finalizeEarly(
+            return finalizeEarly(
                 plan: fallbackProvisionalPlan,
                 configuration: configuration,
                 outputDir: outputDir,
@@ -181,7 +225,7 @@ public struct XcodebuildExecutor: Sendable {
         do {
             inventory = try inventoryParser.parse(filePath: enumerationPath)
         } catch {
-            return try finalizeEarly(
+            return finalizeEarly(
                 plan: fallbackProvisionalPlan,
                 configuration: configuration,
                 outputDir: outputDir,
@@ -203,13 +247,16 @@ public struct XcodebuildExecutor: Sendable {
             configuration: configuration,
             eligibleDeviceUDIDs: eligibleUDIDs
         )
-        try validatedPlan.encodePrettyJSON().write(to: outputDir.appendingPathComponent("plan.json"))
+        logVerbose(
+            configuration,
+            "Validated plan: \(validatedPlan.groups.count) runtime group(s), \(validatedPlan.entries.count) test entry/entries."
+        )
 
         if validatedPlan.hasDiscoveryErrors {
             let errors = validatedPlan.diagnostics
                 .filter { $0.severity == .error }
                 .map(\.description)
-            return try finalizeEarly(
+            return finalizeEarly(
                 plan: validatedPlan,
                 configuration: configuration,
                 outputDir: outputDir,
@@ -223,7 +270,7 @@ public struct XcodebuildExecutor: Sendable {
             let errors = validatedPlan.missingRequirements.map {
                 "Missing required runtime '\($0.requestedConstraint)' for \($0.testIdentifiers.count) test(s)."
             }
-            return try finalizeEarly(
+            return finalizeEarly(
                 plan: validatedPlan,
                 configuration: configuration,
                 outputDir: outputDir,
@@ -234,7 +281,7 @@ public struct XcodebuildExecutor: Sendable {
         }
 
         if validatedPlan.groups.isEmpty {
-            return try finalizeEarly(
+            return finalizeEarly(
                 plan: validatedPlan,
                 configuration: configuration,
                 outputDir: outputDir,
@@ -242,6 +289,16 @@ public struct XcodebuildExecutor: Sendable {
                 errors: [],
                 startTime: startTime
             )
+        }
+
+        var planWriteError: String?
+        do {
+            try writeDataAtomically(
+                validatedPlan.encodePrettyJSON(),
+                to: outputDir.appendingPathComponent("plan.json")
+            )
+        } catch {
+            planWriteError = "Failed to write plan.json: \(error.localizedDescription)"
         }
 
         // Step 4: execute each runtime group with bounded parallelism
@@ -255,6 +312,7 @@ public struct XcodebuildExecutor: Sendable {
             await executeGroup(
                 group: group,
                 configuration: configuration,
+                primaryBuildDestinationUDID: buildDestinationUDID,
                 sharedDerivedData: sharedDerivedData,
                 logsDir: logsDir,
                 xcresultsDir: xcresultsDir,
@@ -279,6 +337,16 @@ public struct XcodebuildExecutor: Sendable {
             .map(\.description)
         var allErrors: [String] = []
 
+        if let planWriteError {
+            allErrors.append(planWriteError)
+            observedExitCodes.append(.reportingFailure)
+        }
+
+        if Task.isCancelled {
+            observedExitCodes.append(.interrupted)
+            allErrors.append("Execution was cancelled before all simulator groups completed.")
+        }
+
         for result in orderedResults {
             allRuntimeSummaries.append(result.summary)
             allRecords.append(contentsOf: result.records)
@@ -299,6 +367,7 @@ public struct XcodebuildExecutor: Sendable {
                             suite: entry.suitePath.joined(separator: "/"),
                             requestedConstraints: entry.requestedConstraints,
                             effectiveRuntime: nil,
+                            missingConstraint: missing,
                             destination: nil,
                             status: .missingRuntime,
                             durationSeconds: 0,
@@ -320,8 +389,8 @@ public struct XcodebuildExecutor: Sendable {
             totalDurationSeconds: totalDuration,
             runtimes: allRuntimeSummaries,
             tests: allRecords.sorted { lhs, rhs in
-                let lhsRuntime = lhs.effectiveRuntime?.description ?? ""
-                let rhsRuntime = rhs.effectiveRuntime?.description ?? ""
+                let lhsRuntime = lhs.effectiveRuntime?.description ?? lhs.missingConstraint ?? ""
+                let rhsRuntime = rhs.effectiveRuntime?.description ?? rhs.missingConstraint ?? ""
                 if lhsRuntime != rhsRuntime {
                     return lhsRuntime < rhsRuntime
                 }
@@ -333,7 +402,7 @@ public struct XcodebuildExecutor: Sendable {
         )
 
         do {
-            try writeReports(report: report, configuration: configuration, outputDir: outputDir)
+            try writeReportsTransactionally(report: report, configuration: configuration, outputDir: outputDir)
         } catch {
             allErrors.append("Failed to write reports: \(error.localizedDescription)")
             observedExitCodes.append(.reportingFailure)
@@ -350,6 +419,10 @@ public struct XcodebuildExecutor: Sendable {
                 warnings: allWarnings,
                 errors: allErrors
             )
+            // Best-effort consistent report.json publication so JSON never contradicts finalExitCode.
+            if configuration.reportFormats.contains(.json), let jsonData = try? report.encodePrettyJSON() {
+                try? writeDataAtomically(jsonData, to: outputDir.appendingPathComponent("report.json"))
+            }
         }
 
         return ExecutionOutcome(
@@ -373,6 +446,7 @@ public struct XcodebuildExecutor: Sendable {
     private func executeGroup(
         group: ExecutionGroup,
         configuration: SimphonyConfiguration,
+        primaryBuildDestinationUDID: String,
         sharedDerivedData: URL,
         logsDir: URL,
         xcresultsDir: URL,
@@ -393,12 +467,14 @@ public struct XcodebuildExecutor: Sendable {
         var exitCodes: [SimphonyExitCode] = []
 
         do {
+            try Task.checkCancellation()
+
             let responseContent = group.testIdentifiers.joined(separator: "\n") + "\n"
             try responseContent.write(to: responseFileURL, atomically: true, encoding: .utf8)
             try? fileManager.removeItem(at: xcresultURL)
 
             let groupDerivedData: URL
-            if !configuration.reuseBuild {
+            if !configuration.reuseBuild, group.deviceUDID != primaryBuildDestinationUDID {
                 groupDerivedData = tmpDir.appendingPathComponent("DerivedData-\(slug)", isDirectory: true)
                 let groupBuildLogURL = logsDir.appendingPathComponent("build-\(slug).log")
                 let groupBuildArgs = XcodebuildCommandBuilder.buildForTestingArguments(
@@ -408,6 +484,7 @@ public struct XcodebuildExecutor: Sendable {
                     derivedDataPath: groupDerivedData.path,
                     destinationUDID: group.deviceUDID
                 )
+                logVerbose(configuration, "Rebuilding for \(group.runtimeName) (\(group.deviceUDID))...")
                 let groupBuildOut = try await processRunner.run(executable: xcodebuildPath, arguments: groupBuildArgs)
                 try writeCombinedLog(groupBuildOut, to: groupBuildLogURL)
                 if groupBuildOut.exitCode != 0 {
@@ -420,6 +497,33 @@ public struct XcodebuildExecutor: Sendable {
                         logPath: logURL.path,
                         xcresultPath: nil,
                         duration: Date().timeIntervalSince(groupStart),
+                        warnings: warnings,
+                        errors: errors,
+                        exitCodes: exitCodes
+                    )
+                }
+
+                // Re-enumerate the rebuilt artifact to verify the scheduled test IDs still exist (#07).
+                let reEnumOutcome = try await verifyRebuiltInventory(
+                    group: group,
+                    configuration: configuration,
+                    derivedData: groupDerivedData,
+                    slug: slug,
+                    logsDir: logsDir,
+                    tmpDir: tmpDir
+                )
+                warnings.append(contentsOf: reEnumOutcome.warnings)
+                if !reEnumOutcome.errors.isEmpty {
+                    errors.append(contentsOf: reEnumOutcome.errors)
+                    exitCodes.append(.discoveryFailure)
+                    return makeFailedGroupOutcome(
+                        group: group,
+                        destination: destination,
+                        entriesByID: entriesByID,
+                        logPath: logURL.path,
+                        xcresultPath: nil,
+                        duration: Date().timeIntervalSince(groupStart),
+                        warnings: warnings,
                         errors: errors,
                         exitCodes: exitCodes
                     )
@@ -444,13 +548,30 @@ public struct XcodebuildExecutor: Sendable {
                 resultBundlePath: xcresultURL.path
             )
 
+            logVerbose(configuration, "Running \(group.testIdentifiers.count) test(s) on \(group.runtimeName) (\(group.deviceName))...")
             var testOutput = try await processRunner.run(executable: xcodebuildPath, arguments: testArgs)
             try writeCombinedLog(testOutput, to: logURL)
 
-            // Fallback: if reusing a build failed to even produce an xcresult, retry with an isolated build for this runtime.
-            if testOutput.exitCode != 0,
-               !fileManager.fileExists(atPath: xcresultURL.path),
-               configuration.reuseBuild {
+            var preParsedCases: [XCResultTestCase]?
+            var shouldTriggerFallback = false
+            if testOutput.exitCode != 0, configuration.reuseBuild {
+                if !fileManager.fileExists(atPath: xcresultURL.path) {
+                    shouldTriggerFallback = true
+                } else if let parsed = try? await xcresultParser.parse(xcresultPath: xcresultURL.path) {
+                    if parsed.isEmpty {
+                        // Bundle exists but contains zero executed test cases -> launch/artifact failure.
+                        shouldTriggerFallback = true
+                    } else {
+                        // Real test assertion results exist -> keep original results, never trigger fallback rebuild.
+                        preParsedCases = parsed
+                    }
+                }
+            }
+
+            // Fallback: retry with an isolated destination rebuild when build reuse failed before executing tests.
+            if shouldTriggerFallback {
+                logVerbose(configuration, "Build reuse failed to execute tests on \(group.runtimeName); retrying with isolated build...")
+                try? fileManager.removeItem(at: xcresultURL)
                 let fallbackDD = tmpDir.appendingPathComponent("DerivedData-fallback-\(slug)", isDirectory: true)
                 let fallbackBuildLog = logsDir.appendingPathComponent("build-\(slug).log")
                 let fallbackBuildArgs = XcodebuildCommandBuilder.buildForTestingArguments(
@@ -464,6 +585,31 @@ public struct XcodebuildExecutor: Sendable {
                 try writeCombinedLog(fallbackBuildOut, to: fallbackBuildLog)
 
                 if fallbackBuildOut.exitCode == 0 {
+                    let reEnumOutcome = try await verifyRebuiltInventory(
+                        group: group,
+                        configuration: configuration,
+                        derivedData: fallbackDD,
+                        slug: "fallback-\(slug)",
+                        logsDir: logsDir,
+                        tmpDir: tmpDir
+                    )
+                    warnings.append(contentsOf: reEnumOutcome.warnings)
+                    if !reEnumOutcome.errors.isEmpty {
+                        errors.append(contentsOf: reEnumOutcome.errors)
+                        exitCodes.append(.discoveryFailure)
+                        return makeFailedGroupOutcome(
+                            group: group,
+                            destination: destination,
+                            entriesByID: entriesByID,
+                            logPath: logURL.path,
+                            xcresultPath: nil,
+                            duration: Date().timeIntervalSince(groupStart),
+                            warnings: warnings,
+                            errors: errors,
+                            exitCodes: exitCodes
+                        )
+                    }
+
                     let retryArgs = XcodebuildCommandBuilder.testWithoutBuildingArguments(
                         container: configuration.container,
                         scheme: configuration.scheme,
@@ -485,6 +631,7 @@ public struct XcodebuildExecutor: Sendable {
                         logPath: logURL.path,
                         xcresultPath: nil,
                         duration: Date().timeIntervalSince(groupStart),
+                        warnings: warnings,
                         errors: errors,
                         exitCodes: exitCodes
                     )
@@ -502,27 +649,33 @@ public struct XcodebuildExecutor: Sendable {
                     logPath: logURL.path,
                     xcresultPath: nil,
                     duration: Date().timeIntervalSince(groupStart),
+                    warnings: warnings,
                     errors: errors,
                     exitCodes: exitCodes
                 )
             }
 
             let parsedCases: [XCResultTestCase]
-            do {
-                parsedCases = try await xcresultParser.parse(xcresultPath: xcresultURL.path)
-            } catch {
-                errors.append("Failed to parse xcresult for \(group.runtimeName): \(error)")
-                exitCodes.append(.reportingFailure)
-                return makeFailedGroupOutcome(
-                    group: group,
-                    destination: destination,
-                    entriesByID: entriesByID,
-                    logPath: logURL.path,
-                    xcresultPath: xcresultURL.path,
-                    duration: Date().timeIntervalSince(groupStart),
-                    errors: errors,
-                    exitCodes: exitCodes
-                )
+            if let preParsedCases {
+                parsedCases = preParsedCases
+            } else {
+                do {
+                    parsedCases = try await xcresultParser.parse(xcresultPath: xcresultURL.path)
+                } catch {
+                    errors.append("Failed to parse xcresult for \(group.runtimeName): \(error)")
+                    exitCodes.append(.reportingFailure)
+                    return makeFailedGroupOutcome(
+                        group: group,
+                        destination: destination,
+                        entriesByID: entriesByID,
+                        logPath: logURL.path,
+                        xcresultPath: xcresultURL.path,
+                        duration: Date().timeIntervalSince(groupStart),
+                        warnings: warnings,
+                        errors: errors,
+                        exitCodes: exitCodes
+                    )
+                }
             }
 
             let groupedCases = Dictionary(grouping: parsedCases, by: \.canonicalIdentifier)
@@ -545,6 +698,7 @@ public struct XcodebuildExecutor: Sendable {
                     }
                     let aggregated = aggregateCases(matches)
                     let status: ReportedTestStatus
+                    var diagnostics = aggregated.messages
                     switch aggregated.outcome {
                     case .passed:
                         status = .passed
@@ -554,8 +708,20 @@ public struct XcodebuildExecutor: Sendable {
                         failed += 1
                         exitCodes.append(.testFailure)
                     case .skipped:
-                        status = .skipped
-                        skipped += 1
+                        let skippedBySimphony = aggregated.messages.contains {
+                            $0.contains(RuntimeConstraint.skipReasonPrefix)
+                        }
+                        if skippedBySimphony {
+                            let reason = "Test '\(testID)' was skipped by Simphony .runtime(...) on \(group.runtimeName) despite being scheduled for it. Write .runtime(...) directly on @Test or @Suite."
+                            status = .executionError
+                            failed += 1
+                            exitCodes.append(.executionFailure)
+                            errors.append(reason)
+                            diagnostics.insert(reason, at: 0)
+                        } else {
+                            status = .skipped
+                            skipped += 1
+                        }
                     }
                     records.append(
                         TestExecutionRecord(
@@ -567,7 +733,7 @@ public struct XcodebuildExecutor: Sendable {
                             destination: destination,
                             status: status,
                             durationSeconds: aggregated.durationSeconds,
-                            diagnostics: aggregated.messages
+                            diagnostics: diagnostics
                         )
                     )
                 } else {
@@ -659,6 +825,20 @@ public struct XcodebuildExecutor: Sendable {
                 errors: errors,
                 exitCodes: exitCodes
             )
+        } catch is CancellationError {
+            errors.append("Execution interrupted on \(group.runtimeName).")
+            exitCodes.append(.interrupted)
+            return makeFailedGroupOutcome(
+                group: group,
+                destination: destination,
+                entriesByID: entriesByID,
+                logPath: logURL.path,
+                xcresultPath: fileManager.fileExists(atPath: xcresultURL.path) ? xcresultURL.path : nil,
+                duration: Date().timeIntervalSince(groupStart),
+                warnings: warnings,
+                errors: errors,
+                exitCodes: exitCodes
+            )
         } catch {
             errors.append("Infrastructure error on \(group.runtimeName): \(error.localizedDescription)")
             exitCodes.append(.executionFailure)
@@ -669,10 +849,68 @@ public struct XcodebuildExecutor: Sendable {
                 logPath: logURL.path,
                 xcresultPath: fileManager.fileExists(atPath: xcresultURL.path) ? xcresultURL.path : nil,
                 duration: Date().timeIntervalSince(groupStart),
+                warnings: warnings,
                 errors: errors,
                 exitCodes: exitCodes
             )
         }
+    }
+
+    private struct ReEnumerationCheckResult: Sendable {
+        let warnings: [String]
+        let errors: [String]
+    }
+
+    private func verifyRebuiltInventory(
+        group: ExecutionGroup,
+        configuration: SimphonyConfiguration,
+        derivedData: URL,
+        slug: String,
+        logsDir: URL,
+        tmpDir: URL
+    ) async throws -> ReEnumerationCheckResult {
+        let enumPath = tmpDir.appendingPathComponent("enumeration-\(slug).json").path
+        try? FileManager.default.removeItem(atPath: enumPath)
+
+        let args = XcodebuildCommandBuilder.enumerateTestsArguments(
+            container: configuration.container,
+            scheme: configuration.scheme,
+            configuration: configuration.buildConfiguration,
+            derivedDataPath: derivedData.path,
+            destinationUDID: group.deviceUDID,
+            outputPath: enumPath
+        )
+        let output = try await processRunner.run(executable: xcodebuildPath, arguments: args)
+        let logURL = logsDir.appendingPathComponent("enumerate-\(slug).log")
+        try? writeCombinedLog(output, to: logURL)
+
+        guard output.exitCode == 0, FileManager.default.fileExists(atPath: enumPath) else {
+            return ReEnumerationCheckResult(
+                warnings: [],
+                errors: ["Re-enumeration after rebuilding for \(group.runtimeName) failed (exit \(output.exitCode)). See \(logURL.path)."]
+            )
+        }
+
+        let rebuiltInventory: XcodeTestInventory
+        do {
+            rebuiltInventory = try inventoryParser.parse(filePath: enumPath)
+        } catch {
+            return ReEnumerationCheckResult(
+                warnings: [],
+                errors: ["Failed to parse rebuilt inventory for \(group.runtimeName): \(error)"]
+            )
+        }
+
+        let rebuiltEnabled = Set(rebuiltInventory.enabledIdentifiers)
+        let missingAfterRebuild = group.testIdentifiers.filter { !rebuiltEnabled.contains($0) }
+        if !missingAfterRebuild.isEmpty {
+            let list = missingAfterRebuild.joined(separator: ", ")
+            return ReEnumerationCheckResult(
+                warnings: [],
+                errors: ["Rebuilt artifact for \(group.runtimeName) is missing scheduled test(s): \(list)."]
+            )
+        }
+        return ReEnumerationCheckResult(warnings: [], errors: [])
     }
 
     private func prepareIsolatedDerivedData(
@@ -703,6 +941,7 @@ public struct XcodebuildExecutor: Sendable {
         logPath: String,
         xcresultPath: String?,
         duration: Double,
+        warnings: [String] = [],
         errors: [String],
         exitCodes: [SimphonyExitCode]
     ) -> GroupRunOutcome {
@@ -731,7 +970,7 @@ public struct XcodebuildExecutor: Sendable {
             logPath: logPath,
             xcresultPath: xcresultPath
         )
-        return GroupRunOutcome(summary: summary, records: records, warnings: [], errors: errors, exitCodes: exitCodes)
+        return GroupRunOutcome(summary: summary, records: records, warnings: warnings, errors: errors, exitCodes: exitCodes)
     }
 
     private struct AggregatedCaseResult: Sendable {
@@ -763,6 +1002,9 @@ public struct XcodebuildExecutor: Sendable {
             var results: [T] = []
             results.reserveCapacity(groups.count)
             for group in groups {
+                if Task.isCancelled {
+                    break
+                }
                 await results.append(operation(group))
             }
             return results
@@ -771,7 +1013,7 @@ public struct XcodebuildExecutor: Sendable {
         return await withTaskGroup(of: T.self) { taskGroup in
             var iterator = groups.makeIterator()
             var inFlight = 0
-            while inFlight < maxConcurrency, let next = iterator.next() {
+            while inFlight < maxConcurrency, !Task.isCancelled, let next = iterator.next() {
                 taskGroup.addTask { await operation(next) }
                 inFlight += 1
             }
@@ -780,7 +1022,7 @@ public struct XcodebuildExecutor: Sendable {
             results.reserveCapacity(groups.count)
             while let completed = await taskGroup.next() {
                 results.append(completed)
-                if let next = iterator.next() {
+                if !Task.isCancelled, let next = iterator.next() {
                     taskGroup.addTask { await operation(next) }
                 }
             }
@@ -797,8 +1039,16 @@ public struct XcodebuildExecutor: Sendable {
         exitCode: SimphonyExitCode,
         errors: [String],
         startTime: Date
-    ) throws -> ExecutionOutcome {
-        try plan.encodePrettyJSON().write(to: outputDir.appendingPathComponent("plan.json"))
+    ) -> ExecutionOutcome {
+        var allErrors = errors
+        var observedExitCodes = [exitCode]
+
+        do {
+            try writeDataAtomically(plan.encodePrettyJSON(), to: outputDir.appendingPathComponent("plan.json"))
+        } catch {
+            allErrors.append("Failed to write plan.json: \(error.localizedDescription)")
+            observedExitCodes.append(.reportingFailure)
+        }
 
         var records: [TestExecutionRecord] = []
         if plan.hasMissingRuntimes {
@@ -811,6 +1061,7 @@ public struct XcodebuildExecutor: Sendable {
                             suite: entry.suitePath.joined(separator: "/"),
                             requestedConstraints: entry.requestedConstraints,
                             effectiveRuntime: nil,
+                            missingConstraint: missing,
                             destination: nil,
                             status: .missingRuntime,
                             durationSeconds: 0,
@@ -825,39 +1076,106 @@ public struct XcodebuildExecutor: Sendable {
             .filter { $0.severity == .warning }
             .map(\.description)
 
-        let report = SimphonyReport(
+        var resolvedExitCode = SimphonyExitCode.resolve(observedExitCodes)
+        let duration = Date().timeIntervalSince(startTime)
+
+        var report = SimphonyReport(
             validationMode: plan.validationMode,
             scheme: configuration.scheme,
             buildConfiguration: configuration.buildConfiguration,
-            exitCode: exitCode,
-            totalDurationSeconds: Date().timeIntervalSince(startTime),
+            exitCode: resolvedExitCode,
+            totalDurationSeconds: duration,
             runtimes: [],
             tests: records,
             missingRequirements: plan.missingRequirements,
             warnings: warnings,
-            errors: errors
+            errors: allErrors
         )
-        try writeReports(report: report, configuration: configuration, outputDir: outputDir)
-        return ExecutionOutcome(plan: plan, report: report, exitCode: exitCode, outputDirectory: outputDir.path)
+
+        do {
+            try writeReportsTransactionally(report: report, configuration: configuration, outputDir: outputDir)
+        } catch {
+            allErrors.append("Failed to write reports: \(error.localizedDescription)")
+            observedExitCodes.append(.reportingFailure)
+            resolvedExitCode = SimphonyExitCode.resolve(observedExitCodes)
+            report = SimphonyReport(
+                validationMode: plan.validationMode,
+                scheme: configuration.scheme,
+                buildConfiguration: configuration.buildConfiguration,
+                exitCode: resolvedExitCode,
+                totalDurationSeconds: duration,
+                runtimes: [],
+                tests: records,
+                missingRequirements: plan.missingRequirements,
+                warnings: warnings,
+                errors: allErrors
+            )
+            if configuration.reportFormats.contains(.json), let jsonData = try? report.encodePrettyJSON() {
+                try? writeDataAtomically(jsonData, to: outputDir.appendingPathComponent("report.json"))
+            }
+        }
+
+        return ExecutionOutcome(plan: plan, report: report, exitCode: resolvedExitCode, outputDirectory: outputDir.path)
     }
 
-    private func writeReports(
+    private func writeReportsTransactionally(
         report: SimphonyReport,
         configuration: SimphonyConfiguration,
         outputDir: URL
     ) throws {
+        let fileManager = FileManager.default
+        let stagingID = UUID().uuidString
+        var stagedPairs: [(tempURL: URL, targetURL: URL)] = []
+
+        defer {
+            for pair in stagedPairs {
+                try? fileManager.removeItem(at: pair.tempURL)
+            }
+        }
+
+        // Stage every requested artifact before publishing any final file.
         if configuration.reportFormats.contains(.json) {
             let jsonData = try report.encodePrettyJSON()
-            try jsonData.write(to: outputDir.appendingPathComponent("report.json"))
+            let targetURL = outputDir.appendingPathComponent("report.json")
+            let tempURL = outputDir.appendingPathComponent(".report.json.\(stagingID).tmp")
+            try jsonData.write(to: tempURL, options: .atomic)
+            stagedPairs.append((tempURL, targetURL))
         }
+
         if configuration.reportFormats.contains(.junit) {
-            let junitXML = JUnitReportFormatter().format(report)
-            try junitXML.write(
-                to: outputDir.appendingPathComponent("junit.xml"),
-                atomically: true,
-                encoding: .utf8
+            let junitData = Data(JUnitReportFormatter().format(report).utf8)
+            let targetURL = outputDir.appendingPathComponent("junit.xml")
+            let tempURL = outputDir.appendingPathComponent(".junit.xml.\(stagingID).tmp")
+            try junitData.write(to: tempURL, options: .atomic)
+            stagedPairs.append((tempURL, targetURL))
+        }
+
+        // Verify no target path is an existing directory before replacing any file.
+        for pair in stagedPairs {
+            var isDirectory: ObjCBool = false
+            if fileManager.fileExists(atPath: pair.targetURL.path, isDirectory: &isDirectory), isDirectory.boolValue {
+                throw CocoaError(
+                    .fileWriteUnknown,
+                    userInfo: [NSLocalizedDescriptionKey: "Target report path '\(pair.targetURL.path)' is a directory."]
+                )
+            }
+        }
+
+        for pair in stagedPairs {
+            _ = try fileManager.replaceItemAt(pair.targetURL, withItemAt: pair.tempURL)
+        }
+        stagedPairs.removeAll()
+    }
+
+    private func writeDataAtomically(_ data: Data, to targetURL: URL) throws {
+        var isDirectory: ObjCBool = false
+        if FileManager.default.fileExists(atPath: targetURL.path, isDirectory: &isDirectory), isDirectory.boolValue {
+            throw CocoaError(
+                .fileWriteUnknown,
+                userInfo: [NSLocalizedDescriptionKey: "Target path '\(targetURL.path)' is a directory."]
             )
         }
+        try data.write(to: targetURL, options: .atomic)
     }
 
     private func writeCombinedLog(_ output: ProcessOutput, to url: URL) throws {

@@ -20,6 +20,12 @@ struct PlanCommand: AsyncParsableCommand {
                 overrides: options.makeOverrides()
             )
 
+            if config.verbose {
+                CLIErrorPrinter.writeStderr(
+                    "[simphony] Planning scheme '\(config.scheme)' (\(config.buildConfiguration))..."
+                )
+            }
+
             let discovery = try DiscoveryService().discoverProvisional(
                 container: config.container,
                 scheme: config.scheme
@@ -31,6 +37,11 @@ struct PlanCommand: AsyncParsableCommand {
                 scheme: config.scheme,
                 configuration: config.buildConfiguration
             )
+            if config.verbose, let eligibility {
+                CLIErrorPrinter.writeStderr(
+                    "[simphony] Eligible simulator destinations for scheme: \(eligibility.compatibleSimulatorUDIDs.count)"
+                )
+            }
 
             let plan = try ExecutionPlanner().plan(
                 discovery: discovery,
@@ -39,11 +50,14 @@ struct PlanCommand: AsyncParsableCommand {
                 eligibleDeviceUDIDs: eligibility?.compatibleSimulatorUDIDs
             )
 
-            if let outputDir = options.output {
-                let outputURL = URL(fileURLWithPath: outputDir, isDirectory: true)
+            if config.outputDirectoryExplicitlyConfigured {
+                let outputURL = URL(fileURLWithPath: config.outputDirectory, isDirectory: true)
                 try FileManager.default.createDirectory(at: outputURL, withIntermediateDirectories: true)
                 let planPath = outputURL.appendingPathComponent("plan.json")
-                try plan.encodePrettyJSON().write(to: planPath)
+                try plan.encodePrettyJSON().write(to: planPath, options: .atomic)
+                if config.verbose {
+                    CLIErrorPrinter.writeStderr("[simphony] Wrote plan to \(planPath.path)")
+                }
             }
 
             if json {

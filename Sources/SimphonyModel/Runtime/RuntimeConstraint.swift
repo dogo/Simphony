@@ -46,12 +46,14 @@ public struct RuntimeConstraint: Sendable, Hashable, Codable, CustomStringConver
         return current
     }
 
+    public static let skipReasonPrefix = "Requires runtime ["
+
     public func skipReason(for environment: RuntimeEnvironment?) -> String {
         let required = versions.isEmpty
             ? "none (empty intersection)"
             : versions.map(\.description).joined(separator: ", ")
         let actual = environment?.description ?? "unsupported platform"
-        return "Requires runtime [\(required)] (current: \(actual))"
+        return "\(Self.skipReasonPrefix)\(required)] (current: \(actual))"
     }
 
     public var description: String {

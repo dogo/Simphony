@@ -2,6 +2,26 @@
 
 All notable changes to Simphony will be documented in this file.
 
+## [0.1.2] - 2026-12-16
+
+### Fixed
+- Consult authoritative `xcodebuild -enumerate-tests` inventory before aborting `simphony test` on discovery errors or missing runtimes, avoiding false failures for tests excluded by `#if` or Xcode test plans.
+- Scope discovery diagnostics to test/suite identifiers so `--only-testing`, `--skip-testing`, and test-plan exclusions are not contaminated by unrelated tests.
+- Detect scheduled tests skipped by Simphony's own `.runtime(...)` trait (e.g. indirect `ConditionTrait` constants) as execution errors instead of silently succeeding, while preserving deliberate skips.
+- Query `xcodebuild -showdestinations` to filter simulator selection to scheme-eligible destinations (respecting deployment targets and supporting deterministic iPad-only fallback).
+- Run unconstrained tests only once on the latest-patch runtime when explicit `--default-runtime` is combined with multiple `--runtime` filters.
+- Avoid duplicate rebuilds of the primary destination under `--no-reuse-build`, re-enumerate rebuilt artifacts, and trigger fallback rebuilds only when test execution failed before producing results.
+- Prevent concurrent artifact collisions with an exclusive advisory lock (`flock`) on `<output>/.simphony.lock` and per-run temporary directories.
+- Reconcile `xcresult` bidirectionally without crashing on duplicate identifiers and surface unexpected executed tests as warnings (and errors if they fail).
+- Stage and publish `report.json` and `junit.xml` transactionally and preserve exit code precedence on reporting failures.
+- Handle Swift `Task` cancellation and `SIGINT` cleanly by terminating child subprocesses and exiting with code `130`.
+- Distinguish multiple missing runtime constraints in JUnit XML identities and emit an infrastructure `<error>` testcase on global failures with zero test records.
+
+### Changed
+- Surface discovery and execution warnings in `SimphonyReport` (`report.json`) and `ConsoleReportFormatter`.
+- Improve CLI ergonomics: activate `--verbose` logging, respect `--report` console suppression, respect YAML `report.output` in `simphony plan`, shell-quote and display full steps in `--dry-run`, add `--no-reuse-build`, and validate `-enumerate-tests` / simulator availability / configuration exit codes in `simphony doctor`.
+- Pin the verified commit SHA across `verify` and `release` jobs in `.github/workflows/release.yml`.
+
 ## [0.1.1] - 2026-12-16
 
 ### Fixed

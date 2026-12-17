@@ -34,7 +34,7 @@ struct SimphonyCLITests {
         case binaryNotFound
     }
 
-    @Test("Prints version 0.1.1 and exits 0")
+    @Test("Prints version 0.1.2 and exits 0")
     func printsVersion() async throws {
         let binary = try Self.findSimphonyBinary()
         let output = try await SystemProcessRunner().run(
@@ -42,7 +42,7 @@ struct SimphonyCLITests {
             arguments: ["--version"]
         )
         #expect(output.exitCode == 0)
-        #expect(output.stdoutString.trimmingCharacters(in: .whitespacesAndNewlines) == "0.1.1")
+        #expect(output.stdoutString.trimmingCharacters(in: .whitespacesAndNewlines) == "0.1.2")
     }
 
     @Test("Prints top-level help listing test, plan, and doctor subcommands")
@@ -101,5 +101,49 @@ struct SimphonyCLITests {
         )
         #expect(output.exitCode == SimphonyExitCode.invalidConfiguration.rawValue)
         #expect(output.stderrString.contains("scheme"))
+    }
+
+    @Test("Doctor exits with code 2 when --config points to malformed YAML")
+    func doctorMalformedConfigExits2() async throws {
+        let binary = try Self.findSimphonyBinary()
+        let badConfig = FileManager.default.temporaryDirectory
+            .appendingPathComponent("simphony-bad-\(UUID().uuidString).yml")
+        try Data("version: 99\nproject:\n  scheme: AppTests\n".utf8).write(to: badConfig)
+        defer { try? FileManager.default.removeItem(at: badConfig) }
+
+        let output = try await SystemProcessRunner().run(
+            executable: binary.path,
+            arguments: ["doctor", "--config", badConfig.path]
+        )
+        #expect(output.exitCode == SimphonyExitCode.invalidConfiguration.rawValue)
+        #expect(output.stdoutString.contains("[FAIL] Configuration"))
+    }
+
+    @Test("Dry-run shell-quotes paths with spaces and displays enumeration and per-destination rebuilds")
+    func dryRunShellEscapesAndShowsAllSteps() async throws {
+        let binary = try Self.findSimphonyBinary()
+        let projectPath = Self.repoRoot
+            .appendingPathComponent("Fixtures/XcodeProject/PoC1Fixture.xcodeproj")
+            .path
+
+        let output = try await SystemProcessRunner().run(
+            executable: binary.path,
+            arguments: [
+                "test",
+                "--project", projectPath,
+                "--scheme", "PoC1FixtureTests",
+                "--only-testing", "PoC1FixtureExtraTests",
+                "--output", "/tmp/simphony path with spaces",
+                "--no-reuse-build",
+                "--dry-run",
+            ]
+        )
+
+        #expect(output.exitCode == 0)
+        let stdout = output.stdoutString
+        #expect(stdout.contains("-showdestinations"))
+        #expect(stdout.contains("-enumerate-tests"))
+        #expect(stdout.contains("'/tmp/simphony path with spaces/tmp/DerivedData'"))
+        #expect(stdout.contains("build-for-testing"))
     }
 }

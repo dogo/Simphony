@@ -51,6 +51,9 @@ struct SharedExecutionOptions: ParsableArguments {
     @Flag(name: .long, help: "Display execution plan and commands without executing tests.")
     var dryRun = false
 
+    @Flag(name: .long, help: "Rebuild test products per simulator destination instead of reusing a single build.")
+    var noReuseBuild = false
+
     func makeOverrides() -> CLIConfigurationOverrides {
         let splitRuntimes = runtime
             .flatMap { $0.split(separator: ",").map { String($0).trimmingCharacters(in: .whitespaces) } }
@@ -76,9 +79,27 @@ struct SharedExecutionOptions: ParsableArguments {
             onlyTesting: onlyTesting,
             skipTesting: skipTesting,
             missingRuntime: missingRuntime,
+            reuseBuild: noReuseBuild ? false : nil,
             verbose: verbose,
             dryRun: dryRun
         )
+    }
+}
+
+enum ShellQuoter {
+    static func quote(_ argument: String) -> String {
+        guard !argument.isEmpty else { return "''" }
+        let safeCharacters = CharacterSet(
+            charactersIn: "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_./:@%+=,-"
+        )
+        if argument.unicodeScalars.allSatisfy({ safeCharacters.contains($0) }) {
+            return argument
+        }
+        return "'" + argument.replacingOccurrences(of: "'", with: "'\\''") + "'"
+    }
+
+    static func formatCommand(_ executable: String, arguments: [String]) -> String {
+        ([executable] + arguments).map(quote).joined(separator: " ")
     }
 }
 
@@ -90,6 +111,9 @@ enum CLIErrorPrinter {
 
     static func mapAndReport(_ error: Error) -> ExitCode {
         switch error {
+        case is CancellationError:
+            writeStderr("Interrupted.")
+            return ExitCode(SimphonyExitCode.interrupted.rawValue)
         case let configError as ConfigurationError:
             writeStderr("Configuration error: \(configError.description)")
             return ExitCode(SimphonyExitCode.invalidConfiguration.rawValue)
@@ -99,6 +123,9 @@ enum CLIErrorPrinter {
         case let simctlError as SimctlError:
             writeStderr("Simulator error: \(simctlError.description)")
             return ExitCode(SimphonyExitCode.runtimeUnavailable.rawValue)
+        case let lockError as OutputDirectoryLockError:
+            writeStderr("Lock error: \(lockError.description)")
+            return ExitCode(SimphonyExitCode.executionFailure.rawValue)
         default:
             writeStderr("Error: \(error.localizedDescription)")
             return ExitCode(SimphonyExitCode.executionFailure.rawValue)
