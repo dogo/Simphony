@@ -1029,19 +1029,22 @@ struct XcodebuildExecutorTests {
 
     @Test("Cancelling SystemProcessRunner terminates running subprocess and throws CancellationError")
     func cancellingProcessRunnerTerminatesChildProcess() async throws {
-        let start = Date()
-        let task = Task {
-            try await SystemProcessRunner().run(executable: "/bin/sleep", arguments: ["30"])
+        // Test delayed cancellation and tight race-window cancellations (1ms..20ms) to ensure no launch/cancel race.
+        for delayMs in [100, 1, 5, 10, 20] {
+            let start = Date()
+            let task = Task {
+                try await SystemProcessRunner().run(executable: "/bin/sleep", arguments: ["30"])
+            }
+
+            try await Task.sleep(for: .milliseconds(delayMs))
+            task.cancel()
+
+            await #expect(throws: CancellationError.self) {
+                _ = try await task.value
+            }
+
+            let elapsed = Date().timeIntervalSince(start)
+            #expect(elapsed < 5.0)
         }
-
-        try await Task.sleep(for: .milliseconds(100))
-        task.cancel()
-
-        await #expect(throws: CancellationError.self) {
-            _ = try await task.value
-        }
-
-        let elapsed = Date().timeIntervalSince(start)
-        #expect(elapsed < 5.0)
     }
 }

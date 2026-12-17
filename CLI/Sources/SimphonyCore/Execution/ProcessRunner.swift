@@ -74,19 +74,22 @@ public struct SystemProcessRunner: ProcessRunning {
     private final class ProcessLifecycleBox: @unchecked Sendable {
         struct State {
             var process: Process?
+            var launched = false
             var cancelled = false
             var terminated = false
         }
 
         private let lock = OSAllocatedUnfairLock(initialState: State())
 
-        func register(_ process: Process) -> Bool {
+        func beginLaunch() -> Bool {
+            lock.withLock { !$0.cancelled }
+        }
+
+        func didLaunch(_ process: Process) -> Bool {
             lock.withLock { state in
-                if state.cancelled {
-                    return false
-                }
                 state.process = process
-                return true
+                state.launched = true
+                return state.cancelled
             }
         }
 
@@ -100,12 +103,21 @@ public struct SystemProcessRunner: ProcessRunning {
         func cancel() {
             let processToTerminate: Process? = lock.withLock { state in
                 state.cancelled = true
-                guard !state.terminated else { return nil }
+                guard state.launched, !state.terminated else { return nil }
                 return state.process
             }
-            guard let process = processToTerminate, process.isRunning else { return }
+            if let process = processToTerminate {
+                terminateProcess(process)
+            }
+        }
+
+        func terminateProcess(_ process: Process) {
             let pid = process.processIdentifier
-            process.terminate()
+            if process.isRunning {
+                process.terminate()
+            } else if pid > 0 {
+                _ = kill(pid, SIGTERM)
+            }
             // Schedule a SIGKILL fallback if the subprocess ignores SIGTERM.
             DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + 2.0) {
                 let stillAlive = self.lock.withLock { !$0.terminated }
@@ -146,63 +158,52 @@ public struct SystemProcessRunner: ProcessRunning {
 
                 let stdoutBuffer = OSAllocatedUnfairLock(initialState: Data())
                 let stderrBuffer = OSAllocatedUnfairLock(initialState: Data())
+                let ioGroup = DispatchGroup()
 
-                stdoutPipe.fileHandleForReading.readabilityHandler = { handle in
-                    let data = handle.availableData
-                    if !data.isEmpty {
-                        stdoutBuffer.withLock { $0.append(data) }
-                    }
-                }
-
-                stderrPipe.fileHandleForReading.readabilityHandler = { handle in
-                    let data = handle.availableData
-                    if !data.isEmpty {
-                        stderrBuffer.withLock { $0.append(data) }
-                    }
-                }
-
-                process.terminationHandler = { finishedProcess in
-                    stdoutPipe.fileHandleForReading.readabilityHandler = nil
-                    stderrPipe.fileHandleForReading.readabilityHandler = nil
-
-                    let remainingOut = stdoutPipe.fileHandleForReading.readDataToEndOfFile()
-                    let remainingErr = stderrPipe.fileHandleForReading.readDataToEndOfFile()
-
-                    let finalOut = stdoutBuffer.withLock { state -> Data in
-                        state.append(remainingOut)
-                        return state
-                    }
-                    let finalErr = stderrBuffer.withLock { state -> Data in
-                        state.append(remainingErr)
-                        return state
-                    }
-
-                    let wasCancelled = lifecycle.markTerminated()
-                    if wasCancelled {
-                        continuation.resume(throwing: CancellationError())
-                    } else {
-                        continuation.resume(
-                            returning: ProcessOutput(
-                                exitCode: finishedProcess.terminationStatus,
-                                stdout: finalOut,
-                                stderr: finalErr
-                            )
-                        )
-                    }
-                }
-
-                guard lifecycle.register(process) else {
-                    stdoutPipe.fileHandleForReading.readabilityHandler = nil
-                    stderrPipe.fileHandleForReading.readabilityHandler = nil
+                guard lifecycle.beginLaunch() else {
+                    try? stdoutPipe.fileHandleForReading.close()
+                    try? stdoutPipe.fileHandleForWriting.close()
+                    try? stderrPipe.fileHandleForReading.close()
+                    try? stderrPipe.fileHandleForWriting.close()
                     continuation.resume(throwing: CancellationError())
                     return
+                }
+
+                // Enter IO group before launch so terminationHandler always waits for full pipe EOF drain.
+                ioGroup.enter()
+                ioGroup.enter()
+
+                process.terminationHandler = { finishedProcess in
+                    let wasCancelled = lifecycle.markTerminated()
+                    ioGroup.notify(queue: .global(qos: .userInitiated)) {
+                        try? stdoutPipe.fileHandleForReading.close()
+                        try? stderrPipe.fileHandleForReading.close()
+
+                        if wasCancelled {
+                            continuation.resume(throwing: CancellationError())
+                        } else {
+                            let finalOut = stdoutBuffer.withLock { $0 }
+                            let finalErr = stderrBuffer.withLock { $0 }
+                            continuation.resume(
+                                returning: ProcessOutput(
+                                    exitCode: finishedProcess.terminationStatus,
+                                    stdout: finalOut,
+                                    stderr: finalErr
+                                )
+                            )
+                        }
+                    }
                 }
 
                 do {
                     try process.run()
                 } catch {
-                    stdoutPipe.fileHandleForReading.readabilityHandler = nil
-                    stderrPipe.fileHandleForReading.readabilityHandler = nil
+                    ioGroup.leave()
+                    ioGroup.leave()
+                    try? stdoutPipe.fileHandleForReading.close()
+                    try? stdoutPipe.fileHandleForWriting.close()
+                    try? stderrPipe.fileHandleForReading.close()
+                    try? stderrPipe.fileHandleForWriting.close()
                     _ = lifecycle.markTerminated()
                     continuation.resume(
                         throwing: ProcessRunnerError.failedToLaunch(
@@ -210,6 +211,23 @@ public struct SystemProcessRunner: ProcessRunning {
                             reason: error.localizedDescription
                         )
                     )
+                    return
+                }
+
+                DispatchQueue.global(qos: .userInitiated).async {
+                    let data = stdoutPipe.fileHandleForReading.readDataToEndOfFile()
+                    stdoutBuffer.withLock { $0 = data }
+                    ioGroup.leave()
+                }
+
+                DispatchQueue.global(qos: .userInitiated).async {
+                    let data = stderrPipe.fileHandleForReading.readDataToEndOfFile()
+                    stderrBuffer.withLock { $0 = data }
+                    ioGroup.leave()
+                }
+
+                if lifecycle.didLaunch(process) {
+                    lifecycle.terminateProcess(process)
                 }
             }
         } onCancel: {
