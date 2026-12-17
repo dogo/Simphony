@@ -1,5 +1,8 @@
 # Simphony
 
+[![Swift Versions](https://img.shields.io/endpoint?url=https%3A%2F%2Fswiftpackageindex.com%2Fapi%2Fpackages%2Fdogo%2FSimphony%2Fbadge%3Ftype%3Dswift-versions)](https://swiftpackageindex.com/dogo/Simphony)
+[![Platforms](https://img.shields.io/endpoint?url=https%3A%2F%2Fswiftpackageindex.com%2Fapi%2Fpackages%2Fdogo%2FSimphony%2Fbadge%3Ftype%3Dplatforms)](https://swiftpackageindex.com/dogo/Simphony)
+
 > Orchestrate your Swift Testing tests across Apple simulator runtimes.
 
 Simphony brings declarative, Robolectric-style runtime selection to Swift Testing on iOS. Declare which iOS simulator runtimes a `@Suite` or `@Test` should run on using a standard Swift Testing `ConditionTrait`, and let the `simphony` CLI discover tests, build once, orchestrate execution across simulators, and produce consolidated JSON, JUnit XML, and console reports.
