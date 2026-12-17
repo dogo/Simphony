@@ -66,6 +66,11 @@ struct TestCommand: AsyncParsableCommand {
             scheme: config.scheme,
             configuration: config.buildConfiguration
         )
+        if eligibility == nil {
+            CLIErrorPrinter.writeStderr(
+                "[simphony] Warning: could not determine scheme destination eligibility from 'xcodebuild -showdestinations'; falling back to simctl catalog."
+            )
+        }
         let plan = try ExecutionPlanner().plan(
             discovery: discovery,
             catalog: catalog,

@@ -3,13 +3,16 @@ import Foundation
 public struct SchemeDestinationEligibility: Sendable, Hashable {
     public let compatibleSimulatorUDIDs: Set<String>
     public let incompatibleReasonsByUDID: [String: String]
+    public let recognizedHeaders: Bool
 
     public init(
         compatibleSimulatorUDIDs: Set<String>,
-        incompatibleReasonsByUDID: [String: String] = [:]
+        incompatibleReasonsByUDID: [String: String] = [:],
+        recognizedHeaders: Bool = true
     ) {
         self.compatibleSimulatorUDIDs = compatibleSimulatorUDIDs
         self.incompatibleReasonsByUDID = incompatibleReasonsByUDID
+        self.recognizedHeaders = recognizedHeaders
     }
 }
 
@@ -48,7 +51,9 @@ public struct SchemeDestinationResolver: SchemeDestinationProviding {
         }
 
         let parsed = parse(output: output.stdoutString + "\n" + output.stderrString)
-        if parsed.compatibleSimulatorUDIDs.isEmpty, parsed.incompatibleReasonsByUDID.isEmpty {
+        // Return parsed eligibility whenever Xcode's destination headers were recognized, even if
+        // zero iOS Simulators are compatible (preventing silent fallback to unfiltered simctl).
+        guard parsed.recognizedHeaders else {
             return nil
         }
         return parsed
@@ -62,17 +67,22 @@ public struct SchemeDestinationResolver: SchemeDestinationProviding {
         }
 
         var section: Section = .none
+        var recognizedHeaders = false
         var compatibleUDIDs: Set<String> = []
         var incompatibleReasons: [String: String] = [:]
 
         for rawLine in output.split(whereSeparator: \.isNewline) {
             let line = rawLine.trimmingCharacters(in: .whitespaces)
-            if line.hasPrefix("Destinations compatible with") {
+            if line.hasPrefix("Destinations compatible with")
+                || line.hasPrefix("Available destinations for") {
                 section = .compatible
+                recognizedHeaders = true
                 continue
             }
-            if line.hasPrefix("Destinations incompatible with") {
+            if line.hasPrefix("Destinations incompatible with")
+                || line.hasPrefix("Ineligible destinations for") {
                 section = .incompatible
+                recognizedHeaders = true
                 continue
             }
 
@@ -104,7 +114,8 @@ public struct SchemeDestinationResolver: SchemeDestinationProviding {
 
         return SchemeDestinationEligibility(
             compatibleSimulatorUDIDs: compatibleUDIDs,
-            incompatibleReasonsByUDID: incompatibleReasons
+            incompatibleReasonsByUDID: incompatibleReasons,
+            recognizedHeaders: recognizedHeaders
         )
     }
 

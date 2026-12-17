@@ -37,9 +37,15 @@ struct PlanCommand: AsyncParsableCommand {
                 scheme: config.scheme,
                 configuration: config.buildConfiguration
             )
-            if config.verbose, let eligibility {
+            if let eligibility {
+                if config.verbose {
+                    CLIErrorPrinter.writeStderr(
+                        "[simphony] Eligible simulator destinations for scheme: \(eligibility.compatibleSimulatorUDIDs.count)"
+                    )
+                }
+            } else {
                 CLIErrorPrinter.writeStderr(
-                    "[simphony] Eligible simulator destinations for scheme: \(eligibility.compatibleSimulatorUDIDs.count)"
+                    "[simphony] Warning: could not determine scheme destination eligibility from 'xcodebuild -showdestinations'; falling back to simctl catalog."
                 )
             }
 
@@ -51,8 +57,10 @@ struct PlanCommand: AsyncParsableCommand {
             )
 
             if config.outputDirectoryExplicitlyConfigured {
-                let outputURL = URL(fileURLWithPath: config.outputDirectory, isDirectory: true)
+                let outputURL = URL(fileURLWithPath: config.outputDirectory, isDirectory: true).standardizedFileURL
                 try FileManager.default.createDirectory(at: outputURL, withIntermediateDirectories: true)
+                let outputLock = try OutputDirectoryLock.acquire(in: outputURL)
+                defer { outputLock.release() }
                 let planPath = outputURL.appendingPathComponent("plan.json")
                 try plan.encodePrettyJSON().write(to: planPath, options: .atomic)
                 if config.verbose {

@@ -256,6 +256,16 @@ struct XcodebuildExecutorTests {
         #expect(FileManager.default.fileExists(atPath: tempOut.appendingPathComponent("logs/build.log").path))
         #expect(FileManager.default.fileExists(atPath: tempOut.appendingPathComponent("logs/ios-17.0.log").path))
         #expect(FileManager.default.fileExists(atPath: tempOut.appendingPathComponent("logs/ios-27.3.log").path))
+
+        // Re-running into the same non-empty output directory must atomically overwrite existing report.json and junit.xml (#4).
+        let secondOutcome = try await executor.execute(configuration: config)
+        #expect(secondOutcome.exitCode == .success)
+        let persistedReport = try JSONDecoder().decode(
+            SimphonyReport.self,
+            from: Data(contentsOf: tempOut.appendingPathComponent("report.json"))
+        )
+        #expect(persistedReport.exitCode == 0)
+        #expect(persistedReport.totals.passed == 2)
     }
 
     @Test("Consults authoritative -enumerate-tests inventory before aborting on excluded discovery errors or missing runtimes")

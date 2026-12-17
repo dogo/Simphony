@@ -219,4 +219,48 @@ struct SimctlAndSelectorTests {
         #expect(selectedIPad.device.udid == "UDID-185-IPAD")
         #expect(selectedIPad.device.name == "iPad Pro")
     }
+
+    @Test("Parses Available/Ineligible destination headers and preserves empty eligible sets without silent fallback")
+    func parsesAvailableAndIneligibleHeadersAndDistinguishesUnrecognizedOutput() async throws {
+        let availableIneligibleOutput = """
+        Available destinations for the "App" scheme:
+                { platform:iOS Simulator, id:dvtdevice-DVTiOSDeviceSimulatorPlaceholder-iphonesimulator:placeholder, name:Any iOS Simulator Device }
+                { platform:iOS Simulator, arch:arm64, id:UDID-262-IPHONE17, OS:26.2, name:iPhone 17 }
+        Ineligible destinations for the "App" scheme:
+                { platform:iOS Simulator, arch:arm64, id:UDID-180-IPHONE15, OS:18.0, name:iPhone 15, error:iOS 18.0 is below deployment target }
+        """
+
+        let parsed = SchemeDestinationResolver().parse(output: availableIneligibleOutput)
+        #expect(parsed.recognizedHeaders)
+        #expect(parsed.compatibleSimulatorUDIDs == ["UDID-262-IPHONE17"])
+        #expect(parsed.incompatibleReasonsByUDID == ["UDID-180-IPHONE15": "iOS 18.0 is below deployment target"])
+
+        // Recognized headers with ZERO eligible iOS Simulators (e.g. macOS-only scheme) MUST return non-nil empty set.
+        let macOnlyOutput = """
+        Available destinations for the "MacTool" scheme:
+                { platform:macOS, arch:arm64, id:MAC-1, name:My Mac }
+        """
+        let macOnlyMock = MockProcessRunner(responses: [
+            "-showdestinations -project App.xcodeproj -scheme MacTool -configuration Debug": Data(macOnlyOutput.utf8),
+        ])
+        let macEligibility = try await SchemeDestinationResolver(processRunner: macOnlyMock).eligibleDestinations(
+            container: .project("App.xcodeproj"),
+            scheme: "MacTool",
+            configuration: "Debug"
+        )
+        let unwrappedMac = try #require(macEligibility)
+        #expect(unwrappedMac.recognizedHeaders)
+        #expect(unwrappedMac.compatibleSimulatorUDIDs.isEmpty)
+
+        // Unrecognized output format returns nil so caller surfaces an explicit fallback warning.
+        let garbageMock = MockProcessRunner(responses: [
+            "-showdestinations -project App.xcodeproj -scheme Unknown -configuration Debug": Data("unexpected output\n".utf8),
+        ])
+        let garbageResult = try await SchemeDestinationResolver(processRunner: garbageMock).eligibleDestinations(
+            container: .project("App.xcodeproj"),
+            scheme: "Unknown",
+            configuration: "Debug"
+        )
+        #expect(garbageResult == nil)
+    }
 }
