@@ -45,8 +45,11 @@ Pushing `v*` triggers `.github/workflows/release.yml`, which automatically:
 To enable `brew install dogo/tap/simphony` with automatic updates on every release:
 
 1. Create a public GitHub repository named `dogo/homebrew-tap`.
-2. Create a fine-grained Personal Access Token (PAT) with `Contents: Read and write` permission on `dogo/homebrew-tap`.
-3. Add the token as a repository secret named `HOMEBREW_TAP_TOKEN` in `dogo/Simphony` (*Settings → Secrets and variables → Actions*).
+2. **Recommended (Deploy Key — scoped only to `dogo/homebrew-tap`):**
+   - Generate an Ed25519 SSH key pair and add the public key as a read/write Deploy Key on `dogo/homebrew-tap`.
+   - Save the private key as the Actions secret `HOMEBREW_TAP_DEPLOY_KEY` in `dogo/Simphony`.
+3. **Alternative (Fine-grained PAT):**
+   - Create a fine-grained PAT with `Contents: Read and write` permission on `dogo/homebrew-tap` and save it as `HOMEBREW_TAP_TOKEN`.
 4. *(Optional)* Set the repository variable `HOMEBREW_TAP_REPO` if your tap uses a different `<owner>/<repo>` name (default: `dogo/homebrew-tap`).
 
 Once configured, the `update-homebrew-tap` job in `.github/workflows/release.yml` automatically updates `Formula/simphony.rb` in `dogo/homebrew-tap` on every `v*` tag.
