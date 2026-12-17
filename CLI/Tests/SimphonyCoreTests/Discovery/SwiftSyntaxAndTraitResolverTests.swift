@@ -297,4 +297,52 @@ struct SwiftSyntaxAndTraitResolverTests {
         #expect(errors.count == 1)
         #expect(errors.first?.scopeIdentifier == "AppTests/CollisionSuite/runtimeQualifiedStillRejected()")
     }
+
+    @Test("Respects function-local bindings and parameter shadowing while still catching self-referencing shadow aliases")
+    func respectsFunctionLocalAndParameterShadowing() {
+        let source = """
+        import Simphony
+        import Testing
+
+        let supported: ConditionTrait = .runtime(.iOS(17))
+
+        func standardHelper() -> ConditionTrait {
+            let supported: ConditionTrait = .enabled(if: true)
+            return supported
+        }
+
+        func paramHelper(supported: Bool) -> ConditionTrait {
+            .enabled(if: supported)
+        }
+
+        var computedShadow: ConditionTrait {
+            let supported: ConditionTrait = .enabled(if: true)
+            return supported
+        }
+
+        func forwardingShadow() -> ConditionTrait {
+            let supported = supported
+            return supported
+        }
+
+        struct LocalBindingSuite {
+            @Test(standardHelper())
+            func localVarShadowNoFalsePositive() {}
+
+            @Test(paramHelper(supported: true))
+            func paramShadowNoFalsePositive() {}
+
+            @Test(computedShadow)
+            func computedShadowNoFalsePositive() {}
+
+            @Test(forwardingShadow())
+            func forwardingShadowStillRejected() {}
+        }
+        """
+
+        let scan = scanner.scan(source: source, filePath: "/Tests/LocalBindingSuite.swift", targetName: "AppTests")
+        let errors = scan.diagnostics.filter { $0.code == .indirectRuntimeTrait }
+        #expect(errors.count == 1)
+        #expect(errors.first?.scopeIdentifier == "AppTests/LocalBindingSuite/forwardingShadowStillRejected()")
+    }
 }

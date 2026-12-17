@@ -144,10 +144,13 @@ public struct SwiftSyntaxScanner: Sendable {
     }
 
     /// Propagates indirect `.runtime(...)` taint across declarations in the target until fixpoint,
-    /// respecting owner type paths and lexical scoping to avoid name-collision false positives.
+    /// respecting owner type paths, lexical scoping, and function-local shadowing to avoid
+    /// name-collision false positives.
     ///
-    /// Note: Syntactic analysis covers declarations visible in the scanned target's Swift source files;
-    /// symbols imported from external modules remain covered at runtime by skip reconciliation.
+    /// Note: The CLI contract requires writing literal `.runtime(...)` directly on `@Test` or `@Suite`.
+    /// Indirect-trait detection is best-effort for declarations within the scanned target's sources;
+    /// runtime skip reconciliation catches mismatches when an unscheduled runtime skips, but cannot
+    /// prove missing coverage for symbols imported from external modules whose default runtime passes.
     private func resolveIndirectTraitDiagnostics(
         declarations: [ScannedDeclaration],
         referencedArguments: [ReferencedTraitArgument]
@@ -295,11 +298,69 @@ private final class SymbolReferenceCollector: SyntaxVisitor {
     ]
 
     let enclosingTypePath: [String]
+    var localScopes: [Set<String>]
     var references: [TraitSymbolReference] = []
 
-    init(enclosingTypePath: [String]) {
+    init(enclosingTypePath: [String], initialLocalBindings: Set<String> = []) {
         self.enclosingTypePath = enclosingTypePath
+        localScopes = [initialLocalBindings]
         super.init(viewMode: .sourceAccurate)
+    }
+
+    override func visit(_ node: CodeBlockSyntax) -> SyntaxVisitorContinueKind {
+        localScopes.append([])
+        return .visitChildren
+    }
+
+    override func visitPost(_ node: CodeBlockSyntax) {
+        if localScopes.count > 1 {
+            _ = localScopes.popLast()
+        }
+    }
+
+    override func visit(_ node: ClosureExprSyntax) -> SyntaxVisitorContinueKind {
+        var closureBindings: Set<String> = []
+        if let signature = node.signature {
+            switch signature.parameterClause {
+            case let .simpleInput(params):
+                for param in params where param.name.text != "_" {
+                    closureBindings.insert(param.name.text)
+                }
+            case let .parameterClause(clause):
+                for param in clause.parameters {
+                    let localName = (param.secondName ?? param.firstName).text
+                    if localName != "_" {
+                        closureBindings.insert(localName)
+                    }
+                }
+            case nil:
+                break
+            }
+        }
+        localScopes.append(closureBindings)
+        return .visitChildren
+    }
+
+    override func visitPost(_ node: ClosureExprSyntax) {
+        if localScopes.count > 1 {
+            _ = localScopes.popLast()
+        }
+    }
+
+    override func visit(_ node: VariableDeclSyntax) -> SyntaxVisitorContinueKind {
+        for binding in node.bindings {
+            // Walk initializer/accessor before recording the local binding so `let x = x` still sees outer `x`.
+            if let initializer = binding.initializer {
+                walk(initializer)
+            }
+            if let accessor = binding.accessorBlock {
+                walk(accessor)
+            }
+            if let ident = binding.pattern.as(IdentifierPatternSyntax.self) {
+                localScopes[localScopes.count - 1].insert(ident.identifier.text)
+            }
+        }
+        return .skipChildren
     }
 
     override func visit(_ node: FunctionCallExprSyntax) -> SyntaxVisitorContinueKind {
@@ -337,8 +398,15 @@ private final class SymbolReferenceCollector: SyntaxVisitor {
     }
 
     override func visit(_ node: DeclReferenceExprSyntax) -> SyntaxVisitorContinueKind {
-        references.append(.unqualified(name: node.baseName.text, enclosingTypePath: enclosingTypePath))
+        let name = node.baseName.text
+        if !isLocallyShadowed(name) {
+            references.append(.unqualified(name: name, enclosingTypePath: enclosingTypePath))
+        }
         return .skipChildren
+    }
+
+    private func isLocallyShadowed(_ name: String) -> Bool {
+        localScopes.contains { $0.contains(name) }
     }
 
     private func isStandardSwiftTestingTraitAccess(_ member: MemberAccessExprSyntax) -> Bool {
@@ -372,9 +440,13 @@ private final class SymbolReferenceCollector: SyntaxVisitor {
 
 private func collectSymbolReferences(
     from node: some SyntaxProtocol,
-    enclosingTypePath: [String]
+    enclosingTypePath: [String],
+    initialLocalBindings: Set<String> = []
 ) -> [TraitSymbolReference] {
-    let collector = SymbolReferenceCollector(enclosingTypePath: enclosingTypePath)
+    let collector = SymbolReferenceCollector(
+        enclosingTypePath: enclosingTypePath,
+        initialLocalBindings: initialLocalBindings
+    )
     collector.walk(node)
     return collector.references
 }
@@ -518,7 +590,18 @@ private final class TestSyntaxVisitor: SyntaxVisitor {
         guard let testAttr = findAttribute(named: "Test", in: node.attributes) else {
             if let body = node.body {
                 let hasRuntimeCall = containsSimphonyRuntimeCall(body)
-                let deps = collectSymbolReferences(from: body, enclosingTypePath: typePathStack)
+                var parameterNames: Set<String> = []
+                for param in node.signature.parameterClause.parameters {
+                    let localName = (param.secondName ?? param.firstName).text
+                    if localName != "_" {
+                        parameterNames.insert(localName)
+                    }
+                }
+                let deps = collectSymbolReferences(
+                    from: body,
+                    enclosingTypePath: typePathStack,
+                    initialLocalBindings: parameterNames
+                )
                 declarations.append(
                     ScannedDeclaration(
                         id: TraitSymbolID(ownerPath: typePathStack, name: node.name.text),

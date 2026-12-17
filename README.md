@@ -97,6 +97,8 @@ func testJSONDecoder() {
 }
 ```
 
+> **Static discovery contract:** Write `.runtime(...)` directly on `@Suite` or `@Test` using integer version literals (e.g. `.iOS(18)`, `.iOS(18, 2)`, `.iOS(18, 2, 1)`). Indirect traits (constants, helpers, or extensions wrapping `.runtime(...)`) are not part of the CLI contract — Simphony detects and rejects indirect patterns within the target on a best-effort basis and fails if a scheduled test is skipped by Simphony at runtime, but cannot guarantee full coverage detection for runtime traits hidden in external modules.
+
 ### 2. Inspect your environment
 
 ```bash
