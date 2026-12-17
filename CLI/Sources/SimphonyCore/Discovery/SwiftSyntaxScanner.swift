@@ -370,6 +370,12 @@ private struct TraitSymbolID: Hashable, Sendable {
     let name: String
     let kind: TraitSymbolKind
 
+    init(ownerPath: [String], name: String, kind: TraitSymbolKind) {
+        self.ownerPath = ownerPath.map(normalizeIdentifier)
+        self.name = normalizeIdentifier(name)
+        self.kind = kind
+    }
+
     var displayName: String {
         let base = ownerPath.isEmpty ? name : "\(ownerPath.joined(separator: ".")).\(name)"
         switch kind {
@@ -455,12 +461,15 @@ private final class SymbolReferenceCollector: SyntaxVisitor {
         if let signature = node.signature {
             switch signature.parameterClause {
             case let .simpleInput(params):
-                for param in params where param.name.text != "_" {
-                    closureBindings.insert(param.name.text)
+                for param in params {
+                    let localName = normalizeIdentifier(param.name.text)
+                    if localName != "_" {
+                        closureBindings.insert(localName)
+                    }
                 }
             case let .parameterClause(clause):
                 for param in clause.parameters {
-                    let localName = (param.secondName ?? param.firstName).text
+                    let localName = normalizeIdentifier((param.secondName ?? param.firstName).text)
                     if localName != "_" {
                         closureBindings.insert(localName)
                     }
@@ -489,7 +498,7 @@ private final class SymbolReferenceCollector: SyntaxVisitor {
                 walk(accessor)
             }
             if let ident = binding.pattern.as(IdentifierPatternSyntax.self) {
-                localScopes[localScopes.count - 1].insert(ident.identifier.text)
+                localScopes[localScopes.count - 1].insert(normalizeIdentifier(ident.identifier.text))
             }
         }
         return .skipChildren
@@ -507,9 +516,10 @@ private final class SymbolReferenceCollector: SyntaxVisitor {
 
         if let declRef = node.calledExpression.as(DeclReferenceExprSyntax.self) {
             let name = normalizeIdentifier(declRef.baseName.text)
+            let effectiveArguments = extractCompoundArguments(from: declRef.argumentNames) ?? callArguments
             if !isLocallyShadowed(name) {
                 references.append(
-                    .unqualified(name: name, enclosingTypePath: enclosingTypePath, callArguments: callArguments)
+                    .unqualified(name: name, enclosingTypePath: enclosingTypePath, callArguments: effectiveArguments)
                 )
             }
             walkCallArguments(of: node)
@@ -518,13 +528,14 @@ private final class SymbolReferenceCollector: SyntaxVisitor {
 
         if let member = node.calledExpression.as(MemberAccessExprSyntax.self) {
             let memberName = normalizeIdentifier(member.declName.baseName.text)
+            let effectiveArguments = extractCompoundArguments(from: member.declName.argumentNames) ?? callArguments
             if member.base == nil {
-                references.append(.implicitMember(name: memberName, callArguments: callArguments))
+                references.append(.implicitMember(name: memberName, callArguments: effectiveArguments))
                 walkCallArguments(of: node)
                 return .skipChildren
             }
             if let base = member.base, let baseChain = extractIdentifierChain(from: base) {
-                appendQualifiedReference(baseChain: baseChain, memberName: memberName, callArguments: callArguments)
+                appendQualifiedReference(baseChain: baseChain, memberName: memberName, callArguments: effectiveArguments)
                 walkCallArguments(of: node)
                 return .skipChildren
             }
@@ -535,13 +546,14 @@ private final class SymbolReferenceCollector: SyntaxVisitor {
 
     override func visit(_ node: MemberAccessExprSyntax) -> SyntaxVisitorContinueKind {
         let memberName = normalizeIdentifier(node.declName.baseName.text)
+        let compoundArguments = extractCompoundArguments(from: node.declName.argumentNames)
         guard let base = node.base else {
-            references.append(.implicitMember(name: memberName, callArguments: nil))
+            references.append(.implicitMember(name: memberName, callArguments: compoundArguments))
             return .skipChildren
         }
 
         if let baseChain = extractIdentifierChain(from: base) {
-            appendQualifiedReference(baseChain: baseChain, memberName: memberName, callArguments: nil)
+            appendQualifiedReference(baseChain: baseChain, memberName: memberName, callArguments: compoundArguments)
             return .skipChildren
         }
 
@@ -550,10 +562,16 @@ private final class SymbolReferenceCollector: SyntaxVisitor {
 
     override func visit(_ node: DeclReferenceExprSyntax) -> SyntaxVisitorContinueKind {
         let name = normalizeIdentifier(node.baseName.text)
+        let compoundArguments = extractCompoundArguments(from: node.argumentNames)
         if !isLocallyShadowed(name) {
-            references.append(.unqualified(name: name, enclosingTypePath: enclosingTypePath, callArguments: nil))
+            references.append(.unqualified(name: name, enclosingTypePath: enclosingTypePath, callArguments: compoundArguments))
         }
         return .skipChildren
+    }
+
+    private func extractCompoundArguments(from argumentNames: DeclNameArgumentsSyntax?) -> [CallArgumentKind]? {
+        guard let argumentNames else { return nil }
+        return argumentNames.arguments.map { .labeled(normalizeIdentifier($0.name.text)) }
     }
 
     private func appendQualifiedReference(baseChain: [String], memberName: String, callArguments: [CallArgumentKind]?) {
@@ -648,8 +666,8 @@ private func collectSymbolReferences(
     initialLocalBindings: Set<String> = []
 ) -> [TraitSymbolReference] {
     let collector = SymbolReferenceCollector(
-        enclosingTypePath: enclosingTypePath,
-        initialLocalBindings: initialLocalBindings
+        enclosingTypePath: enclosingTypePath.map(normalizeIdentifier),
+        initialLocalBindings: Set(initialLocalBindings.map(normalizeIdentifier))
     )
     collector.walk(node)
     return collector.references

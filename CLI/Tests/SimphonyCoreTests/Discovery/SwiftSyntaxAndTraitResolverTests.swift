@@ -539,4 +539,54 @@ struct SwiftSyntaxAndTraitResolverTests {
             "AppTests/EscapedAndPackSuite/emptyPackCallRejected()",
         ])
     }
+
+    @Test("Handles compound function references, escaped local bindings, and escaped owner type names")
+    func handlesCompoundFunctionReferencesAndEscapedScopes() {
+        let source = """
+        import Simphony
+        import Testing
+
+        let supported: ConditionTrait = .runtime(.iOS(17))
+
+        func compoundRuntime(version: Int) -> ConditionTrait {
+            .runtime(.iOS(17))
+        }
+
+        enum `default` {
+            static let gated: ConditionTrait = .runtime(.iOS(17))
+        }
+
+        func escapedLocalShadow() -> ConditionTrait {
+            let `supported`: ConditionTrait = .enabled(if: true)
+            return `supported`
+        }
+
+        func escapedClosureShadow() -> ConditionTrait {
+            let transform: (ConditionTrait) -> ConditionTrait = { `supported` in `supported` }
+            return transform(.enabled(if: true))
+        }
+
+        struct CompoundAndEscapedSuite {
+            @Test(compoundRuntime(version:)(17))
+            func compoundRefCallRejected() {}
+
+            @Test(`default`.gated)
+            func escapedOwnerRejected() {}
+
+            @Test(escapedLocalShadow())
+            func escapedLocalShadowNoFalsePositive() {}
+
+            @Test(escapedClosureShadow())
+            func escapedClosureShadowNoFalsePositive() {}
+        }
+        """
+
+        let scan = scanner.scan(source: source, filePath: "/Tests/CompoundAndEscapedSuite.swift", targetName: "AppTests")
+        let errors = scan.diagnostics.filter { $0.code == .indirectRuntimeTrait }
+        #expect(errors.count == 2)
+        #expect(Set(errors.compactMap(\.scopeIdentifier)) == [
+            "AppTests/CompoundAndEscapedSuite/compoundRefCallRejected()",
+            "AppTests/CompoundAndEscapedSuite/escapedOwnerRejected()",
+        ])
+    }
 }
