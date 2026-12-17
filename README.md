@@ -12,7 +12,7 @@ Simphony brings declarative, Robolectric-style runtime selection to Swift Testin
 - **Recursive inheritance & `AND` composition:** Versions inside one trait act as `OR`; nested suites and child tests compose as `AND`.
 - **Single build reuse & bounded parallelism:** Runs `xcodebuild build-for-testing` once, enumerates authoritative test identifiers via `-enumerate-tests`, and runs `test-without-building` across simulators in parallel with isolated mutable artifacts.
 - **Project support:** Works with `.xcodeproj`, `.xcworkspace`, CocoaPods workspaces, and generated Tuist workspaces (including Xcode 16 synchronized filesystem groups and `.xctestplan` files).
-- **Consolidated reports:** Produces `plan.json`, `report.json`, `junit.xml` (encoding runtime in test identity), console summaries, per-runtime logs, and preserves original `.xcresult` bundles.
+- **Consolidated reports & combined coverage:** Produces `plan.json`, `report.json`, `junit.xml` (encoding runtime in test identity), console summaries, per-runtime logs, a unified `xcresults/combined.xcresult` bundle, and—with `--coverage`—combined line-level code coverage (`coverage/combined.json`, `coverage/cobertura.xml`, and per-runtime JSON reports) with partial-coverage detection.
 
 ## Requirements
 
@@ -28,7 +28,7 @@ Add `Simphony` to your Swift Package, Xcode project, or Tuist manifest and link 
 
 ```swift
 dependencies: [
-    .package(url: "https://github.com/dogo/Simphony.git", from: "0.1.0"),
+    .package(url: "https://github.com/dogo/Simphony.git", from: "0.2.0"),
 ]
 ```
 
@@ -39,14 +39,14 @@ The root `Package.swift` exposes only `Simphony` and `SimphonyModel` with **zero
 **mise (recommended):**
 
 ```bash
-mise use -g github:dogo/Simphony@0.1.0
+mise use -g github:dogo/Simphony@0.2.0
 ```
 
 Or in `mise.toml`:
 
 ```toml
 [tools]
-"github:dogo/Simphony" = "0.1.0"
+"github:dogo/Simphony" = "0.2.0"
 ```
 
 **Homebrew:**
@@ -126,7 +126,9 @@ simphony test \
   --default-runtime 26.0 \
   --parallel 2 \
   --output .simphony/results \
-  --report json,junit
+  --report json,junit \
+  --coverage \
+  --coverage-format json,cobertura
 ```
 
 ## Configuration (`simphony.yml`)
@@ -154,6 +156,11 @@ execution:
 report:
   formats: [json, junit]
   output: .simphony/results
+coverage:
+  enabled: true
+  formats:
+    - json
+    - cobertura
 ```
 
 ## Output Artifacts
@@ -168,10 +175,22 @@ report:
 │   ├── enumerate.log
 │   ├── ios-18.5.log
 │   └── ios-26.2.log
-└── xcresults/
-    ├── ios-18.5.xcresult
-    └── ios-26.2.xcresult
+├── xcresults/
+│   ├── ios-18.5.xcresult
+│   ├── ios-26.2.xcresult
+│   └── combined.xcresult
+└── coverage/                 # when --coverage or coverage.enabled is true
+    ├── combined.json
+    ├── cobertura.xml
+    └── runtimes/
+        ├── ios-18.5.json
+        └── ios-26.2.json
 ```
+
+> **Coverage semantics for CI:**
+> - Global totals (`combined.json` and `cobertura.xml`) are computed by deduplicating canonical source files from `xccov view --archive --json` (unioning executable lines and summing hit counts across runtimes).
+> - Target entries in `combined.json` group file-level coverage by target membership; when a file belongs to multiple targets, do not sum target counts to derive the global total.
+> - Partial coverage reports (`coverage.isPartial == true`, or non-zero exit code such as `7` on coverage collection errors or unverified rebuild source identity, or `8` under `--missing-runtime skip`) are diagnostic artifacts and should not be treated as a full CI coverage gate.
 
 ## Exit Codes
 

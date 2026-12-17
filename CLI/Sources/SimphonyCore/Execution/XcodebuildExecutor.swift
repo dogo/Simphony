@@ -29,6 +29,8 @@ public struct XcodebuildExecutor: Sendable {
     private let planner: ExecutionPlanner
     private let inventoryParser: XcodeInventoryParser
     private let xcresultParser: XCResultParser
+    private let xcresultMerger: XCResultMerger
+    private let coverageCollector: CoverageCollector
     private let xcodebuildPath: String
     private let verboseLogger: (@Sendable (String) -> Void)?
 
@@ -40,6 +42,8 @@ public struct XcodebuildExecutor: Sendable {
         planner: ExecutionPlanner = ExecutionPlanner(),
         inventoryParser: XcodeInventoryParser = XcodeInventoryParser(),
         xcresultParser: XCResultParser? = nil,
+        xcresultMerger: XCResultMerger? = nil,
+        coverageCollector: CoverageCollector? = nil,
         xcodebuildPath: String = "/usr/bin/xcodebuild",
         verboseLogger: (@Sendable (String) -> Void)? = nil
     ) {
@@ -51,6 +55,10 @@ public struct XcodebuildExecutor: Sendable {
         self.planner = planner
         self.inventoryParser = inventoryParser
         self.xcresultParser = xcresultParser ?? XCResultParser(processRunner: processRunner)
+        let resolvedMerger = xcresultMerger ?? XCResultMerger(processRunner: processRunner)
+        self.xcresultMerger = resolvedMerger
+        self.coverageCollector = coverageCollector
+            ?? CoverageCollector(processRunner: processRunner, merger: resolvedMerger)
         self.xcodebuildPath = xcodebuildPath
         self.verboseLogger = verboseLogger
     }
@@ -72,7 +80,34 @@ public struct XcodebuildExecutor: Sendable {
         let runID = String(UUID().uuidString.prefix(8)).lowercased()
         let logsDir = outputDir.appendingPathComponent("logs", isDirectory: true)
         let xcresultsDir = outputDir.appendingPathComponent("xcresults", isDirectory: true)
+        let coverageDir = outputDir.appendingPathComponent("coverage", isDirectory: true)
         let tmpDir = outputDir.appendingPathComponent("tmp/run-\(runID)", isDirectory: true)
+
+        // Fail-closed cleanup of stale xcresults and coverage outputs from prior runs.
+        do {
+            try removeItemIfPresent(at: xcresultsDir)
+            try removeItemIfPresent(at: coverageDir)
+        } catch {
+            let emptyPlan = ExecutionPlan(
+                validationMode: .provisional,
+                scheme: configuration.scheme,
+                buildConfiguration: configuration.buildConfiguration,
+                defaultRuntimeDescription: configuration.defaultRuntime?.description,
+                missingRuntimePolicy: configuration.missingRuntimePolicy,
+                groups: [],
+                entries: [],
+                missingRequirements: [],
+                diagnostics: []
+            )
+            return finalizeEarly(
+                plan: emptyPlan,
+                configuration: configuration,
+                outputDir: outputDir,
+                exitCode: .reportingFailure,
+                errors: ["Failed to clean previous output artifacts: \(error.localizedDescription)"],
+                startTime: startTime
+            )
+        }
 
         try fileManager.createDirectory(at: logsDir, withIntermediateDirectories: true)
         try fileManager.createDirectory(at: xcresultsDir, withIntermediateDirectories: true)
@@ -160,15 +195,18 @@ public struct XcodebuildExecutor: Sendable {
             )
         }
 
-        // Step 1: build-for-testing into shared DerivedData
+        // Step 1: build-for-testing into shared DerivedData with a stable SourcePackages checkout root
         let sharedDerivedData = tmpDir.appendingPathComponent("DerivedData", isDirectory: true)
+        let sharedSourcePackagesDir = tmpDir.appendingPathComponent("SourcePackages", isDirectory: true)
         let buildLogURL = logsDir.appendingPathComponent("build.log")
         let buildArgs = XcodebuildCommandBuilder.buildForTestingArguments(
             container: configuration.container,
             scheme: configuration.scheme,
             configuration: configuration.buildConfiguration,
             derivedDataPath: sharedDerivedData.path,
-            destinationUDID: buildDestinationUDID
+            destinationUDID: buildDestinationUDID,
+            enableCodeCoverage: configuration.coverage.enabled,
+            clonedSourcePackagesDirPath: sharedSourcePackagesDir.path
         )
 
         logVerbose(configuration, "Running xcodebuild build-for-testing on destination \(buildDestinationUDID)...")
@@ -331,6 +369,7 @@ public struct XcodebuildExecutor: Sendable {
                 configuration: configuration,
                 primaryBuildDestinationUDID: buildDestinationUDID,
                 sharedDerivedData: sharedDerivedData,
+                sharedSourcePackagesDir: sharedSourcePackagesDir,
                 logsDir: logsDir,
                 xcresultsDir: xcresultsDir,
                 tmpDir: tmpDir,
@@ -395,6 +434,115 @@ public struct XcodebuildExecutor: Sendable {
             }
         }
 
+        // Step 5: consolidate .xcresult bundles into xcresults/combined.xcresult
+        let producedXCResults = orderedResults.compactMap(\.summary.xcresultPath)
+        var combinedXCResultPath: String?
+        if !producedXCResults.isEmpty {
+            if Task.isCancelled {
+                observedExitCodes.append(.interrupted)
+            } else {
+                let combinedURL = xcresultsDir.appendingPathComponent("combined.xcresult")
+                logVerbose(configuration, "Merging \(producedXCResults.count) xcresult bundle(s) into \(combinedURL.path)...")
+                do {
+                    combinedXCResultPath = try await xcresultMerger.merge(
+                        xcresultPaths: producedXCResults,
+                        outputPath: combinedURL.path
+                    )
+                } catch is CancellationError {
+                    observedExitCodes.append(.interrupted)
+                    allErrors.append("Execution interrupted during xcresult merge.")
+                } catch {
+                    allErrors.append("Failed to merge xcresult bundles: \(error)")
+                    observedExitCodes.append(.reportingFailure)
+                }
+            }
+        }
+
+        // Step 6: collect, merge, and publish code coverage BEFORE publishing report.json
+        var coverageSummary: CoverageSummary?
+        if configuration.coverage.enabled {
+            if Task.isCancelled {
+                observedExitCodes.append(.interrupted)
+            } else {
+                let coverageRuntimesDir = coverageDir.appendingPathComponent("runtimes", isDirectory: true)
+                let executedGroupIDs = Set(orderedResults.map { "\($0.summary.runtimeVersion)|\($0.summary.destination.deviceUDID)" })
+                var coverageInputs: [RuntimeCoverageInput] = orderedResults.map { result in
+                    RuntimeCoverageInput(
+                        runtimeVersion: result.summary.runtimeVersion,
+                        runtimeName: result.summary.runtimeName,
+                        slug: XcodebuildCommandBuilder.runtimeSlug(for: result.summary.runtimeVersion),
+                        xcresultPath: result.summary.xcresultPath,
+                        executionIncomplete: result.executionIncomplete,
+                        incompletenessReason: result.incompletenessReason,
+                        derivedDataPath: result.derivedDataPath,
+                        usedIndependentRebuild: result.usedIndependentRebuild
+                    )
+                }
+                for group in validatedPlan.groups {
+                    let key = "\(group.runtimeVersion)|\(group.deviceUDID)"
+                    if !executedGroupIDs.contains(key) {
+                        coverageInputs.append(
+                            RuntimeCoverageInput(
+                                runtimeVersion: group.runtimeVersion,
+                                runtimeName: group.runtimeName,
+                                slug: XcodebuildCommandBuilder.runtimeSlug(for: group.runtimeVersion),
+                                xcresultPath: nil,
+                                executionIncomplete: true,
+                                incompletenessReason: "runtime did not execute"
+                            )
+                        )
+                    }
+                }
+                let missingLabels = validatedPlan.missingRequirements.map(\.requestedConstraint)
+
+                logVerbose(configuration, "Collecting and merging code coverage across \(coverageInputs.count) runtime(s)...")
+                do {
+                    let collected = try await coverageCollector.collect(
+                        inputs: coverageInputs,
+                        missingRuntimeLabels: missingLabels,
+                        primaryDerivedDataPath: sharedDerivedData.path,
+                        coverageRuntimesDirectory: coverageRuntimesDir
+                    )
+                    allWarnings.append(contentsOf: collected.warnings)
+                    if collected.hasCollectionErrors {
+                        allErrors.append(contentsOf: collected.errors)
+                        observedExitCodes.append(.reportingFailure)
+                    }
+
+                    var publishedPaths = PublishedCoveragePaths.empty
+                    if collected.hasValidCoverage {
+                        do {
+                            publishedPaths = try publishCoverageArtifacts(
+                                coverageResult: collected,
+                                configuration: configuration,
+                                outputDir: outputDir
+                            )
+                        } catch {
+                            try? fileManager.removeItem(at: coverageDir)
+                            allErrors.append("Failed to publish code coverage artifacts: \(error.localizedDescription)")
+                            observedExitCodes.append(.reportingFailure)
+                        }
+                    }
+
+                    coverageSummary = collected.combined.makeSummary(
+                        combinedJSONPath: publishedPaths.combinedJSONPath,
+                        coberturaXMLPath: publishedPaths.coberturaXMLPath,
+                        runtimeReportPaths: publishedPaths.runtimeReportPaths
+                    )
+                } catch is CancellationError {
+                    observedExitCodes.append(.interrupted)
+                    allErrors.append("Execution interrupted during code coverage collection.")
+                } catch {
+                    allErrors.append("Failed to collect code coverage: \(error)")
+                    observedExitCodes.append(.reportingFailure)
+                }
+            }
+        }
+
+        if Task.isCancelled {
+            observedExitCodes.append(.interrupted)
+        }
+
         var finalExitCode = SimphonyExitCode.resolve(observedExitCodes)
         let totalDuration = Date().timeIntervalSince(startTime)
 
@@ -414,12 +562,18 @@ public struct XcodebuildExecutor: Sendable {
                 return lhs.identifier < rhs.identifier
             },
             missingRequirements: validatedPlan.missingRequirements,
+            combinedXCResultPath: combinedXCResultPath,
+            coverage: coverageSummary,
             warnings: allWarnings,
             errors: allErrors
         )
 
         do {
-            try writeReportsTransactionally(report: report, configuration: configuration, outputDir: outputDir)
+            try writeReportsTransactionally(
+                report: report,
+                configuration: configuration,
+                outputDir: outputDir
+            )
         } catch {
             allErrors.append("Failed to write reports: \(error.localizedDescription)")
             observedExitCodes.append(.reportingFailure)
@@ -433,6 +587,8 @@ public struct XcodebuildExecutor: Sendable {
                 runtimes: allRuntimeSummaries,
                 tests: report.tests,
                 missingRequirements: validatedPlan.missingRequirements,
+                combinedXCResultPath: combinedXCResultPath,
+                coverage: coverageSummary,
                 warnings: allWarnings,
                 errors: allErrors
             )
@@ -458,6 +614,10 @@ public struct XcodebuildExecutor: Sendable {
         let warnings: [String]
         let errors: [String]
         let exitCodes: [SimphonyExitCode]
+        let derivedDataPath: String
+        let usedIndependentRebuild: Bool
+        let executionIncomplete: Bool
+        let incompletenessReason: String?
     }
 
     private func executeGroup(
@@ -465,6 +625,7 @@ public struct XcodebuildExecutor: Sendable {
         configuration: SimphonyConfiguration,
         primaryBuildDestinationUDID: String,
         sharedDerivedData: URL,
+        sharedSourcePackagesDir: URL,
         logsDir: URL,
         xcresultsDir: URL,
         tmpDir: URL,
@@ -482,24 +643,30 @@ public struct XcodebuildExecutor: Sendable {
         var warnings: [String] = []
         var errors: [String] = []
         var exitCodes: [SimphonyExitCode] = []
+        var effectiveDerivedDataPath = sharedDerivedData.path
+        var usedIndependentRebuild = false
 
         do {
             try Task.checkCancellation()
 
             let responseContent = group.testIdentifiers.joined(separator: "\n") + "\n"
             try responseContent.write(to: responseFileURL, atomically: true, encoding: .utf8)
-            try? fileManager.removeItem(at: xcresultURL)
+            try removeItemIfPresent(at: xcresultURL)
 
             let groupDerivedData: URL
             if !configuration.reuseBuild, group.deviceUDID != primaryBuildDestinationUDID {
                 groupDerivedData = tmpDir.appendingPathComponent("DerivedData-\(slug)", isDirectory: true)
+                effectiveDerivedDataPath = groupDerivedData.path
+                usedIndependentRebuild = true
                 let groupBuildLogURL = logsDir.appendingPathComponent("build-\(slug).log")
                 let groupBuildArgs = XcodebuildCommandBuilder.buildForTestingArguments(
                     container: configuration.container,
                     scheme: configuration.scheme,
                     configuration: configuration.buildConfiguration,
                     derivedDataPath: groupDerivedData.path,
-                    destinationUDID: group.deviceUDID
+                    destinationUDID: group.deviceUDID,
+                    enableCodeCoverage: configuration.coverage.enabled,
+                    clonedSourcePackagesDirPath: sharedSourcePackagesDir.path
                 )
                 logVerbose(configuration, "Rebuilding for \(group.runtimeName) (\(group.deviceUDID))...")
                 let groupBuildOut = try await processRunner.run(executable: xcodebuildPath, arguments: groupBuildArgs)
@@ -562,7 +729,8 @@ public struct XcodebuildExecutor: Sendable {
                 derivedDataPath: groupDerivedData.path,
                 destinationUDID: group.deviceUDID,
                 onlyTestingResponseFile: responseFileURL.path,
-                resultBundlePath: xcresultURL.path
+                resultBundlePath: xcresultURL.path,
+                enableCodeCoverage: configuration.coverage.enabled
             )
 
             logVerbose(configuration, "Running \(group.testIdentifiers.count) test(s) on \(group.runtimeName) (\(group.deviceName))...")
@@ -574,13 +742,20 @@ public struct XcodebuildExecutor: Sendable {
             if testOutput.exitCode != 0, configuration.reuseBuild {
                 if !fileManager.fileExists(atPath: xcresultURL.path) {
                     shouldTriggerFallback = true
-                } else if let parsed = try? await xcresultParser.parse(xcresultPath: xcresultURL.path) {
-                    if parsed.isEmpty {
-                        // Bundle exists but contains zero executed test cases -> launch/artifact failure.
-                        shouldTriggerFallback = true
-                    } else {
-                        // Real test assertion results exist -> keep original results, never trigger fallback rebuild.
-                        preParsedCases = parsed
+                } else {
+                    do {
+                        let parsed = try await xcresultParser.parse(xcresultPath: xcresultURL.path)
+                        if parsed.isEmpty {
+                            // Bundle exists but contains zero executed test cases -> launch/artifact failure.
+                            shouldTriggerFallback = true
+                        } else {
+                            // Real test assertion results exist -> keep original results, never trigger fallback rebuild.
+                            preParsedCases = parsed
+                        }
+                    } catch is CancellationError {
+                        throw CancellationError()
+                    } catch {
+                        // Fall through to standard xcresult parsing error handling below.
                     }
                 }
             }
@@ -588,15 +763,24 @@ public struct XcodebuildExecutor: Sendable {
             // Fallback: retry with an isolated destination rebuild when build reuse failed before executing tests.
             if shouldTriggerFallback {
                 logVerbose(configuration, "Build reuse failed to execute tests on \(group.runtimeName); retrying with isolated build...")
-                try? fileManager.removeItem(at: xcresultURL)
+                if configuration.coverage.enabled {
+                    warnings.append(
+                        "Build reuse fallback triggered an isolated rebuild for \(group.runtimeName) with code coverage enabled."
+                    )
+                }
+                try removeItemIfPresent(at: xcresultURL)
                 let fallbackDD = tmpDir.appendingPathComponent("DerivedData-fallback-\(slug)", isDirectory: true)
+                effectiveDerivedDataPath = fallbackDD.path
+                usedIndependentRebuild = true
                 let fallbackBuildLog = logsDir.appendingPathComponent("build-\(slug).log")
                 let fallbackBuildArgs = XcodebuildCommandBuilder.buildForTestingArguments(
                     container: configuration.container,
                     scheme: configuration.scheme,
                     configuration: configuration.buildConfiguration,
                     derivedDataPath: fallbackDD.path,
-                    destinationUDID: group.deviceUDID
+                    destinationUDID: group.deviceUDID,
+                    enableCodeCoverage: configuration.coverage.enabled,
+                    clonedSourcePackagesDirPath: sharedSourcePackagesDir.path
                 )
                 let fallbackBuildOut = try await processRunner.run(executable: xcodebuildPath, arguments: fallbackBuildArgs)
                 try writeCombinedLog(fallbackBuildOut, to: fallbackBuildLog)
@@ -634,7 +818,8 @@ public struct XcodebuildExecutor: Sendable {
                         derivedDataPath: fallbackDD.path,
                         destinationUDID: group.deviceUDID,
                         onlyTestingResponseFile: responseFileURL.path,
-                        resultBundlePath: xcresultURL.path
+                        resultBundlePath: xcresultURL.path,
+                        enableCodeCoverage: configuration.coverage.enabled
                     )
                     testOutput = try await processRunner.run(executable: xcodebuildPath, arguments: retryArgs)
                     try writeCombinedLog(testOutput, to: logURL)
@@ -678,6 +863,8 @@ public struct XcodebuildExecutor: Sendable {
             } else {
                 do {
                     parsedCases = try await xcresultParser.parse(xcresultPath: xcresultURL.path)
+                } catch is CancellationError {
+                    throw CancellationError()
                 } catch {
                     errors.append("Failed to parse xcresult for \(group.runtimeName): \(error)")
                     exitCodes.append(.reportingFailure)
@@ -690,7 +877,9 @@ public struct XcodebuildExecutor: Sendable {
                         duration: Date().timeIntervalSince(groupStart),
                         warnings: warnings,
                         errors: errors,
-                        exitCodes: exitCodes
+                        exitCodes: exitCodes,
+                        derivedDataPath: effectiveDerivedDataPath,
+                        usedIndependentRebuild: usedIndependentRebuild
                     )
                 }
             }
@@ -835,12 +1024,30 @@ public struct XcodebuildExecutor: Sendable {
                 xcresultPath: xcresultURL.path
             )
 
+            let executionErrorCount = records.filter { $0.status == .executionError }.count
+            let hasExecutionFailure = executionErrorCount > 0
+                || exitCodes.contains(.executionFailure)
+                || exitCodes.contains(.interrupted)
+            let incompletenessReason: String? = if executionErrorCount > 0 {
+                "\(executionErrorCount) scheduled test(s) failed to execute or were missing from xcresult"
+            } else if exitCodes.contains(.executionFailure) {
+                "xcodebuild exited with code \(testOutput.exitCode) without completing all tests"
+            } else if exitCodes.contains(.interrupted) {
+                "execution interrupted"
+            } else {
+                nil
+            }
+
             return GroupRunOutcome(
                 summary: summary,
                 records: records,
                 warnings: warnings,
                 errors: errors,
-                exitCodes: exitCodes
+                exitCodes: exitCodes,
+                derivedDataPath: effectiveDerivedDataPath,
+                usedIndependentRebuild: usedIndependentRebuild,
+                executionIncomplete: hasExecutionFailure,
+                incompletenessReason: incompletenessReason
             )
         } catch is CancellationError {
             errors.append("Execution interrupted on \(group.runtimeName).")
@@ -854,7 +1061,9 @@ public struct XcodebuildExecutor: Sendable {
                 duration: Date().timeIntervalSince(groupStart),
                 warnings: warnings,
                 errors: errors,
-                exitCodes: exitCodes
+                exitCodes: exitCodes,
+                derivedDataPath: effectiveDerivedDataPath,
+                usedIndependentRebuild: usedIndependentRebuild
             )
         } catch {
             errors.append("Infrastructure error on \(group.runtimeName): \(error.localizedDescription)")
@@ -868,7 +1077,9 @@ public struct XcodebuildExecutor: Sendable {
                 duration: Date().timeIntervalSince(groupStart),
                 warnings: warnings,
                 errors: errors,
-                exitCodes: exitCodes
+                exitCodes: exitCodes,
+                derivedDataPath: effectiveDerivedDataPath,
+                usedIndependentRebuild: usedIndependentRebuild
             )
         }
     }
@@ -960,7 +1171,9 @@ public struct XcodebuildExecutor: Sendable {
         duration: Double,
         warnings: [String] = [],
         errors: [String],
-        exitCodes: [SimphonyExitCode]
+        exitCodes: [SimphonyExitCode],
+        derivedDataPath: String = "",
+        usedIndependentRebuild: Bool = false
     ) -> GroupRunOutcome {
         let records = group.testIdentifiers.map { testID in
             let entry = entriesByID[testID]
@@ -987,7 +1200,17 @@ public struct XcodebuildExecutor: Sendable {
             logPath: logPath,
             xcresultPath: xcresultPath
         )
-        return GroupRunOutcome(summary: summary, records: records, warnings: warnings, errors: errors, exitCodes: exitCodes)
+        return GroupRunOutcome(
+            summary: summary,
+            records: records,
+            warnings: warnings,
+            errors: errors,
+            exitCodes: exitCodes,
+            derivedDataPath: derivedDataPath,
+            usedIndependentRebuild: usedIndependentRebuild,
+            executionIncomplete: true,
+            incompletenessReason: errors.first ?? "runtime group failed"
+        )
     }
 
     private struct AggregatedCaseResult: Sendable {
@@ -1110,7 +1333,11 @@ public struct XcodebuildExecutor: Sendable {
         )
 
         do {
-            try writeReportsTransactionally(report: report, configuration: configuration, outputDir: outputDir)
+            try writeReportsTransactionally(
+                report: report,
+                configuration: configuration,
+                outputDir: outputDir
+            )
         } catch {
             allErrors.append("Failed to write reports: \(error.localizedDescription)")
             observedExitCodes.append(.reportingFailure)
@@ -1135,6 +1362,94 @@ public struct XcodebuildExecutor: Sendable {
         return ExecutionOutcome(plan: plan, report: report, exitCode: resolvedExitCode, outputDirectory: outputDir.path)
     }
 
+    private struct PublishedCoveragePaths: Sendable {
+        let combinedJSONPath: String?
+        let coberturaXMLPath: String?
+        let runtimeReportPaths: [String: String]
+
+        static let empty = PublishedCoveragePaths(
+            combinedJSONPath: nil,
+            coberturaXMLPath: nil,
+            runtimeReportPaths: [:]
+        )
+    }
+
+    private func publishCoverageArtifacts(
+        coverageResult: CoverageCollectionResult,
+        configuration: SimphonyConfiguration,
+        outputDir: URL
+    ) throws -> PublishedCoveragePaths {
+        let fileManager = FileManager.default
+        let stagingID = UUID().uuidString
+        let coverageDir = outputDir.appendingPathComponent("coverage", isDirectory: true)
+        let runtimesDir = coverageDir.appendingPathComponent("runtimes", isDirectory: true)
+        try fileManager.createDirectory(at: runtimesDir, withIntermediateDirectories: true)
+
+        var stagedPairs: [(tempURL: URL, targetURL: URL)] = []
+        var runtimePaths: [String: String] = [:]
+        var combinedJSONPath: String?
+        var coberturaXMLPath: String?
+
+        defer {
+            for pair in stagedPairs {
+                try? fileManager.removeItem(at: pair.tempURL)
+            }
+        }
+
+        for artifact in coverageResult.perRuntimeReports {
+            let data = try artifact.report.encodePrettyJSON()
+            let targetURL = runtimesDir.appendingPathComponent("\(artifact.slug).json")
+            let tempURL = runtimesDir.appendingPathComponent(".\(artifact.slug).json.\(stagingID).tmp")
+            try data.write(to: tempURL, options: .atomic)
+            stagedPairs.append((tempURL, targetURL))
+            runtimePaths[artifact.runtimeName] = targetURL.path
+        }
+
+        if configuration.coverage.formats.contains(.json) {
+            let data = try coverageResult.combined.encodePrettyJSON()
+            let targetURL = coverageDir.appendingPathComponent("combined.json")
+            let tempURL = coverageDir.appendingPathComponent(".combined.json.\(stagingID).tmp")
+            try data.write(to: tempURL, options: .atomic)
+            stagedPairs.append((tempURL, targetURL))
+            combinedJSONPath = targetURL.path
+        }
+
+        if configuration.coverage.formats.contains(.cobertura) {
+            let xml = CoberturaReportFormatter().format(coverageResult.combined)
+            let data = Data(xml.utf8)
+            let targetURL = coverageDir.appendingPathComponent("cobertura.xml")
+            let tempURL = coverageDir.appendingPathComponent(".cobertura.xml.\(stagingID).tmp")
+            try data.write(to: tempURL, options: .atomic)
+            stagedPairs.append((tempURL, targetURL))
+            coberturaXMLPath = targetURL.path
+        }
+
+        for pair in stagedPairs {
+            var isDirectory: ObjCBool = false
+            if fileManager.fileExists(atPath: pair.targetURL.path, isDirectory: &isDirectory), isDirectory.boolValue {
+                throw CocoaError(
+                    .fileWriteUnknown,
+                    userInfo: [NSLocalizedDescriptionKey: "Target coverage path '\(pair.targetURL.path)' is a directory."]
+                )
+            }
+        }
+
+        for pair in stagedPairs where Darwin.rename(pair.tempURL.path, pair.targetURL.path) != 0 {
+            let reason = String(cString: strerror(errno))
+            throw CocoaError(
+                .fileWriteUnknown,
+                userInfo: [NSLocalizedDescriptionKey: "Failed to publish '\(pair.targetURL.path)': \(reason)"]
+            )
+        }
+        stagedPairs.removeAll()
+
+        return PublishedCoveragePaths(
+            combinedJSONPath: combinedJSONPath,
+            coberturaXMLPath: coberturaXMLPath,
+            runtimeReportPaths: runtimePaths
+        )
+    }
+
     private func writeReportsTransactionally(
         report: SimphonyReport,
         configuration: SimphonyConfiguration,
@@ -1150,20 +1465,20 @@ public struct XcodebuildExecutor: Sendable {
             }
         }
 
-        // Stage every requested artifact before publishing any final file.
-        if configuration.reportFormats.contains(.json) {
-            let jsonData = try report.encodePrettyJSON()
-            let targetURL = outputDir.appendingPathComponent("report.json")
-            let tempURL = outputDir.appendingPathComponent(".report.json.\(stagingID).tmp")
-            try jsonData.write(to: tempURL, options: .atomic)
-            stagedPairs.append((tempURL, targetURL))
-        }
-
+        // Stage junit.xml before report.json so report.json is always published last.
         if configuration.reportFormats.contains(.junit) {
             let junitData = Data(JUnitReportFormatter().format(report).utf8)
             let targetURL = outputDir.appendingPathComponent("junit.xml")
             let tempURL = outputDir.appendingPathComponent(".junit.xml.\(stagingID).tmp")
             try junitData.write(to: tempURL, options: .atomic)
+            stagedPairs.append((tempURL, targetURL))
+        }
+
+        if configuration.reportFormats.contains(.json) {
+            let jsonData = try report.encodePrettyJSON()
+            let targetURL = outputDir.appendingPathComponent("report.json")
+            let tempURL = outputDir.appendingPathComponent(".report.json.\(stagingID).tmp")
+            try jsonData.write(to: tempURL, options: .atomic)
             stagedPairs.append((tempURL, targetURL))
         }
 
@@ -1186,6 +1501,16 @@ public struct XcodebuildExecutor: Sendable {
             )
         }
         stagedPairs.removeAll()
+    }
+
+    private func removeItemIfPresent(at url: URL) throws {
+        do {
+            try FileManager.default.removeItem(at: url)
+        } catch let error as CocoaError where error.code == .fileNoSuchFile {
+            return
+        } catch let error as NSError where error.domain == NSPOSIXErrorDomain && error.code == Int(ENOENT) {
+            return
+        }
     }
 
     private func writeDataAtomically(_ data: Data, to targetURL: URL) throws {

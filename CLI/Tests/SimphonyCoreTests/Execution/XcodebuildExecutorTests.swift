@@ -166,6 +166,11 @@ struct XcodebuildExecutorTests {
         """
 
         let runner = RecordingMockProcessRunner { executable, args in
+            if executable.hasSuffix("xcrun"), args.starts(with: ["xcresulttool", "merge"]),
+               let outIdx = args.firstIndex(of: "--output-path"), outIdx + 1 < args.count {
+                try FileManager.default.createDirectory(atPath: args[outIdx + 1], withIntermediateDirectories: true)
+                return ProcessOutput(exitCode: 0, stdout: Data(), stderr: Data())
+            }
             if executable.hasSuffix("xcrun"), args.first == "xcresulttool" {
                 let path = args.last ?? ""
                 let json = path.contains("ios-17.0") ? ios17ResultJSON : ios27ResultJSON
@@ -885,6 +890,11 @@ struct XcodebuildExecutorTests {
         """
 
         let runner = RecordingMockProcessRunner { executable, args in
+            if executable.hasSuffix("xcrun"), args.starts(with: ["xcresulttool", "merge"]),
+               let outIdx = args.firstIndex(of: "--output-path"), outIdx + 1 < args.count {
+                try FileManager.default.createDirectory(atPath: args[outIdx + 1], withIntermediateDirectories: true)
+                return ProcessOutput(exitCode: 0, stdout: Data(), stderr: Data())
+            }
             if executable.hasSuffix("xcrun"), args.first == "xcresulttool" {
                 let path = args.last ?? ""
                 let json = path.contains("ios-17.0") ? ios17ResultJSON : ios27ResultJSON
@@ -1046,5 +1056,932 @@ struct XcodebuildExecutorTests {
             let elapsed = Date().timeIntervalSince(start)
             #expect(elapsed < 5.0)
         }
+    }
+
+    @Test("Executes with --coverage: passes -enableCodeCoverage YES, cleans stale artifacts, merges xcresults, and writes coverage outputs")
+    func endToEndMockedCoverageExecution() async throws {
+        let tempOut = FileManager.default.temporaryDirectory
+            .appendingPathComponent("simphony-exec-cov-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: tempOut) }
+
+        // Seed stale artifacts from a previous run to verify cleanup.
+        let staleXCResult = tempOut.appendingPathComponent("xcresults/ios-16.0.xcresult", isDirectory: true)
+        let staleCovFile = tempOut.appendingPathComponent("coverage/stale.json")
+        try FileManager.default.createDirectory(at: staleXCResult, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: staleCovFile.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try Data("{}".utf8).write(to: staleCovFile)
+
+        let catalog = makeCatalog(versions: [
+            OSVersion(major: 17, minor: 0),
+            OSVersion(major: 27, minor: 3),
+        ])
+
+        let enumJSON = """
+        {
+          "errors": [],
+          "values": [
+            {
+              "testPlan": "PoC1FixtureTests",
+              "enabledTests": [
+                { "identifier": "PoC1FixtureExtraTests/ExtraTargetTests/secondTargetIOS17()" },
+                { "identifier": "PoC1FixtureExtraTests/ExtraTargetTests/secondTargetIOS27_3()" }
+              ],
+              "disabledTests": []
+            }
+          ]
+        }
+        """
+
+        let ios17TestsJSON = """
+        {
+          "testNodes": [{
+            "name": "PoC1FixtureExtraTests",
+            "nodeType": "Unit test bundle",
+            "children": [{
+              "name": "secondTargetIOS17",
+              "nodeIdentifier": "ExtraTargetTests/secondTargetIOS17()",
+              "nodeType": "Test Case",
+              "result": "Passed",
+              "durationInSeconds": 0.01
+            }]
+          }]
+        }
+        """
+
+        let ios27TestsJSON = """
+        {
+          "testNodes": [{
+            "name": "PoC1FixtureExtraTests",
+            "nodeType": "Unit test bundle",
+            "children": [{
+              "name": "secondTargetIOS27_3",
+              "nodeIdentifier": "ExtraTargetTests/secondTargetIOS27_3()",
+              "nodeType": "Test Case",
+              "result": "Passed",
+              "durationInSeconds": 0.02
+            }]
+          }]
+        }
+        """
+
+        let ios17Archive = """
+        {
+          "/repo/Sources/Kit/Feature.swift": [
+            {"line": 1, "isExecutable": true, "executionCount": 1},
+            {"line": 2, "isExecutable": true, "executionCount": 1},
+            {"line": 3, "isExecutable": true, "executionCount": 0},
+            {"line": 4, "isExecutable": true, "executionCount": 0}
+          ]
+        }
+        """
+
+        let ios27Archive = """
+        {
+          "/repo/Sources/Kit/Feature.swift": [
+            {"line": 1, "isExecutable": true, "executionCount": 2},
+            {"line": 2, "isExecutable": true, "executionCount": 0},
+            {"line": 3, "isExecutable": true, "executionCount": 1},
+            {"line": 4, "isExecutable": true, "executionCount": 0}
+          ]
+        }
+        """
+
+        let reportMappingJSON = """
+        {
+          "targets": [
+            {"name": "FeatureKit.framework", "files": [{"path": "/repo/Sources/Kit/Feature.swift"}]}
+          ]
+        }
+        """
+
+        let runner = RecordingMockProcessRunner { executable, args in
+            if executable.hasSuffix("xcrun") {
+                if args.starts(with: ["xcresulttool", "merge"]),
+                   let outIdx = args.firstIndex(of: "--output-path"), outIdx + 1 < args.count {
+                    try FileManager.default.createDirectory(atPath: args[outIdx + 1], withIntermediateDirectories: true)
+                    return ProcessOutput(exitCode: 0, stdout: Data(), stderr: Data())
+                }
+                if args.starts(with: ["xcresulttool", "get", "content-availability"]) {
+                    return ProcessOutput(
+                        exitCode: 0,
+                        stdout: Data(#"{"hasCoverage":true,"hasTestResults":true,"hasDiagnostics":true}"#.utf8),
+                        stderr: Data()
+                    )
+                }
+                if args.starts(with: ["xcresulttool", "get", "test-results"]) {
+                    let path = args.last ?? ""
+                    let payload = path.contains("17.0") ? ios17TestsJSON : ios27TestsJSON
+                    return ProcessOutput(exitCode: 0, stdout: Data(payload.utf8), stderr: Data())
+                }
+                if args.starts(with: ["xccov", "view", "--archive", "--json"]) {
+                    let path = args.last ?? ""
+                    let payload = path.contains("17.0") ? ios17Archive : ios27Archive
+                    return ProcessOutput(exitCode: 0, stdout: Data(payload.utf8), stderr: Data())
+                }
+                if args.starts(with: ["xccov", "view", "--report", "--json"]) {
+                    return ProcessOutput(exitCode: 0, stdout: Data(reportMappingJSON.utf8), stderr: Data())
+                }
+            }
+
+            if args.contains("-enumerate-tests"),
+               let idx = args.firstIndex(of: "-test-enumeration-output-path"), idx + 1 < args.count {
+                try Data(enumJSON.utf8).write(to: URL(fileURLWithPath: args[idx + 1]))
+                return ProcessOutput(exitCode: 0, stdout: Data(), stderr: Data())
+            }
+
+            if args.contains("test-without-building"),
+               let idx = args.firstIndex(of: "-resultBundlePath"), idx + 1 < args.count {
+                try FileManager.default.createDirectory(atPath: args[idx + 1], withIntermediateDirectories: true)
+                return ProcessOutput(exitCode: 0, stdout: Data(), stderr: Data())
+            }
+
+            return ProcessOutput(exitCode: 0, stdout: Data(), stderr: Data())
+        }
+
+        let executor = XcodebuildExecutor(
+            processRunner: runner,
+            catalogProvider: StaticCatalogProvider(catalog: catalog),
+            destinationProvider: StaticDestinationProvider(eligibility: nil)
+        )
+
+        let config = SimphonyConfiguration(
+            container: .project(Self.poc1ProjectPath),
+            scheme: "PoC1FixtureTests",
+            coverage: CoverageConfiguration(enabled: true, formats: [.json, .cobertura]),
+            outputDirectory: tempOut.path,
+            onlyTesting: ["PoC1FixtureExtraTests"]
+        )
+
+        let outcome = try await executor.execute(configuration: config)
+        #expect(outcome.exitCode == .success)
+
+        // Verify stale artifacts were cleaned.
+        #expect(!FileManager.default.fileExists(atPath: staleXCResult.path))
+        #expect(!FileManager.default.fileExists(atPath: staleCovFile.path))
+
+        // Verify -enableCodeCoverage YES was passed to build-for-testing and both test-without-building calls.
+        let buildCommands = runner.commands.filter { $0.contains("build-for-testing") }
+        #expect(buildCommands.count == 1)
+        #expect(buildCommands[0].contains("-enableCodeCoverage"))
+
+        let testCommands = runner.commands.filter { $0.contains("test-without-building") && !$0.contains("-enumerate-tests") }
+        #expect(testCommands.count == 2)
+        for cmd in testCommands {
+            #expect(cmd.contains("-enableCodeCoverage"))
+        }
+
+        // Verify combined.xcresult was merged and persisted.
+        let combinedXCResult = try #require(outcome.report.combinedXCResultPath)
+        #expect(combinedXCResult.hasSuffix("xcresults/combined.xcresult"))
+        #expect(FileManager.default.fileExists(atPath: combinedXCResult))
+
+        // Verify combined coverage summary and written artifacts (3/4 = 75%, NOT 50% average!).
+        let covSummary = try #require(outcome.report.coverage)
+        #expect(covSummary.isPartial == false)
+        #expect(covSummary.coveredLines == 3)
+        #expect(covSummary.executableLines == 4)
+        #expect(abs(covSummary.lineCoverage - 0.75) < 0.0001)
+
+        let combinedJSONURL = tempOut.appendingPathComponent("coverage/combined.json")
+        let coberturaURL = tempOut.appendingPathComponent("coverage/cobertura.xml")
+        let ios17JSONURL = tempOut.appendingPathComponent("coverage/runtimes/ios-17.0.json")
+        let ios27JSONURL = tempOut.appendingPathComponent("coverage/runtimes/ios-27.3.json")
+
+        #expect(FileManager.default.fileExists(atPath: combinedJSONURL.path))
+        #expect(FileManager.default.fileExists(atPath: coberturaURL.path))
+        #expect(FileManager.default.fileExists(atPath: ios17JSONURL.path))
+        #expect(FileManager.default.fileExists(atPath: ios27JSONURL.path))
+
+        let decodedCombined = try JSONDecoder().decode(CombinedCoverageReport.self, from: Data(contentsOf: combinedJSONURL))
+        #expect(decodedCombined.coveredLines == 3)
+        #expect(decodedCombined.executableLines == 4)
+
+        let xmlContent = try String(contentsOf: coberturaURL, encoding: .utf8)
+        #expect(xmlContent.contains(#"lines-covered="3" lines-valid="4""#))
+        #expect(xmlContent.contains(#"<line number="1" hits="3" branch="false"/>"#))
+    }
+
+    @Test("Returns reportingFailure (exit 7) when executed runtime lacks coverage while preserving valid runtime coverage")
+    func missingCoverageOnExecutedRuntimeReturnsExit7AndPreservesValidArchive() async throws {
+        let tempOut = FileManager.default.temporaryDirectory
+            .appendingPathComponent("simphony-exec-cov-missing-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: tempOut) }
+
+        let catalog = makeCatalog(versions: [
+            OSVersion(major: 17, minor: 0),
+            OSVersion(major: 27, minor: 3),
+        ])
+
+        let enumJSON = """
+        {
+          "errors": [],
+          "values": [{
+            "testPlan": "PoC1FixtureTests",
+            "enabledTests": [
+              { "identifier": "PoC1FixtureExtraTests/ExtraTargetTests/secondTargetIOS17()" },
+              { "identifier": "PoC1FixtureExtraTests/ExtraTargetTests/secondTargetIOS27_3()" }
+            ],
+            "disabledTests": []
+          }]
+        }
+        """
+
+        let ios17Archive = """
+        {
+          "/repo/Sources/Kit/Feature.swift": [
+            {"line": 1, "isExecutable": true, "executionCount": 1},
+            {"line": 2, "isExecutable": true, "executionCount": 0}
+          ]
+        }
+        """
+
+        let runner = RecordingMockProcessRunner { executable, args in
+            if executable.hasSuffix("xcrun") {
+                if args.starts(with: ["xcresulttool", "merge"]),
+                   let outIdx = args.firstIndex(of: "--output-path"), outIdx + 1 < args.count {
+                    try FileManager.default.createDirectory(atPath: args[outIdx + 1], withIntermediateDirectories: true)
+                    return ProcessOutput(exitCode: 0, stdout: Data(), stderr: Data())
+                }
+                if args.starts(with: ["xcresulttool", "get", "content-availability"]) {
+                    let hasCov = (args.last ?? "").contains("17.0")
+                    return ProcessOutput(exitCode: 0, stdout: Data(#"{"hasCoverage":\#(hasCov),"hasTestResults":true}"#.utf8), stderr: Data())
+                }
+                if args.starts(with: ["xcresulttool", "get", "test-results"]) {
+                    let is17 = (args.last ?? "").contains("17.0")
+                    let id = is17 ? "ExtraTargetTests/secondTargetIOS17()" : "ExtraTargetTests/secondTargetIOS27_3()"
+                    let json = #"{"testNodes":[{"name":"PoC1FixtureExtraTests","nodeType":"Unit test bundle","children":[{"name":"t","nodeIdentifier":"\#(id)","nodeType":"Test Case","result":"Passed","durationInSeconds":0.01}]}]}"#
+                    return ProcessOutput(exitCode: 0, stdout: Data(json.utf8), stderr: Data())
+                }
+                if args.starts(with: ["xccov", "view", "--archive", "--json"]) {
+                    return ProcessOutput(exitCode: 0, stdout: Data(ios17Archive.utf8), stderr: Data())
+                }
+                if args.starts(with: ["xccov", "view", "--report", "--json"]) {
+                    return ProcessOutput(exitCode: 0, stdout: Data(#"{"targets":[]}"#.utf8), stderr: Data())
+                }
+            }
+            if args.contains("-enumerate-tests"),
+               let idx = args.firstIndex(of: "-test-enumeration-output-path"), idx + 1 < args.count {
+                try Data(enumJSON.utf8).write(to: URL(fileURLWithPath: args[idx + 1]))
+                return ProcessOutput(exitCode: 0, stdout: Data(), stderr: Data())
+            }
+            if args.contains("test-without-building"),
+               let idx = args.firstIndex(of: "-resultBundlePath"), idx + 1 < args.count {
+                try FileManager.default.createDirectory(atPath: args[idx + 1], withIntermediateDirectories: true)
+                return ProcessOutput(exitCode: 0, stdout: Data(), stderr: Data())
+            }
+            return ProcessOutput(exitCode: 0, stdout: Data(), stderr: Data())
+        }
+
+        let executor = XcodebuildExecutor(
+            processRunner: runner,
+            catalogProvider: StaticCatalogProvider(catalog: catalog),
+            destinationProvider: StaticDestinationProvider(eligibility: nil)
+        )
+        let config = SimphonyConfiguration(
+            container: .project(Self.poc1ProjectPath),
+            scheme: "PoC1FixtureTests",
+            coverage: CoverageConfiguration(enabled: true, formats: [.json, .cobertura]),
+            outputDirectory: tempOut.path,
+            onlyTesting: ["PoC1FixtureExtraTests"]
+        )
+
+        let outcome = try await executor.execute(configuration: config)
+        #expect(outcome.exitCode == .reportingFailure)
+        let cov = try #require(outcome.report.coverage)
+        #expect(cov.isPartial == true)
+        #expect(cov.coveredLines == 1)
+        #expect(cov.executableLines == 2)
+        #expect(FileManager.default.fileExists(atPath: tempOut.appendingPathComponent("coverage/runtimes/ios-17.0.json").path))
+    }
+
+    @Test("Preserves first runtime coverage when second runtime xccov extraction fails and returns exit 7")
+    func secondRuntimeXccovFailurePreservesFirstRuntimeCoverage() async throws {
+        let tempOut = FileManager.default.temporaryDirectory
+            .appendingPathComponent("simphony-exec-cov-xccovfail-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: tempOut) }
+
+        let catalog = makeCatalog(versions: [
+            OSVersion(major: 17, minor: 0),
+            OSVersion(major: 27, minor: 3),
+        ])
+
+        let enumJSON = """
+        {
+          "errors": [],
+          "values": [{
+            "testPlan": "PoC1FixtureTests",
+            "enabledTests": [
+              { "identifier": "PoC1FixtureExtraTests/ExtraTargetTests/secondTargetIOS17()" },
+              { "identifier": "PoC1FixtureExtraTests/ExtraTargetTests/secondTargetIOS27_3()" }
+            ],
+            "disabledTests": []
+          }]
+        }
+        """
+
+        let ios17Archive = """
+        {
+          "/repo/Sources/Kit/Feature.swift": [
+            {"line": 1, "isExecutable": true, "executionCount": 2},
+            {"line": 2, "isExecutable": true, "executionCount": 1}
+          ]
+        }
+        """
+
+        let runner = RecordingMockProcessRunner { executable, args in
+            if executable.hasSuffix("xcrun") {
+                if args.starts(with: ["xcresulttool", "merge"]),
+                   let outIdx = args.firstIndex(of: "--output-path"), outIdx + 1 < args.count {
+                    try FileManager.default.createDirectory(atPath: args[outIdx + 1], withIntermediateDirectories: true)
+                    return ProcessOutput(exitCode: 0, stdout: Data(), stderr: Data())
+                }
+                if args.starts(with: ["xcresulttool", "get", "content-availability"]) {
+                    return ProcessOutput(exitCode: 0, stdout: Data(#"{"hasCoverage":true,"hasTestResults":true}"#.utf8), stderr: Data())
+                }
+                if args.starts(with: ["xcresulttool", "get", "test-results"]) {
+                    let is17 = (args.last ?? "").contains("17.0")
+                    let id = is17 ? "ExtraTargetTests/secondTargetIOS17()" : "ExtraTargetTests/secondTargetIOS27_3()"
+                    let json = #"{"testNodes":[{"name":"PoC1FixtureExtraTests","nodeType":"Unit test bundle","children":[{"name":"t","nodeIdentifier":"\#(id)","nodeType":"Test Case","result":"Passed","durationInSeconds":0.01}]}]}"#
+                    return ProcessOutput(exitCode: 0, stdout: Data(json.utf8), stderr: Data())
+                }
+                if args.starts(with: ["xccov", "view", "--archive", "--json"]) {
+                    if (args.last ?? "").contains("17.0") {
+                        return ProcessOutput(exitCode: 0, stdout: Data(ios17Archive.utf8), stderr: Data())
+                    }
+                    return ProcessOutput(exitCode: 1, stdout: Data(), stderr: Data("corrupt coverage archive".utf8))
+                }
+                if args.starts(with: ["xccov", "view", "--report", "--json"]) {
+                    return ProcessOutput(exitCode: 0, stdout: Data(#"{"targets":[]}"#.utf8), stderr: Data())
+                }
+            }
+            if args.contains("-enumerate-tests"),
+               let idx = args.firstIndex(of: "-test-enumeration-output-path"), idx + 1 < args.count {
+                try Data(enumJSON.utf8).write(to: URL(fileURLWithPath: args[idx + 1]))
+                return ProcessOutput(exitCode: 0, stdout: Data(), stderr: Data())
+            }
+            if args.contains("test-without-building"),
+               let idx = args.firstIndex(of: "-resultBundlePath"), idx + 1 < args.count {
+                try FileManager.default.createDirectory(atPath: args[idx + 1], withIntermediateDirectories: true)
+                return ProcessOutput(exitCode: 0, stdout: Data(), stderr: Data())
+            }
+            return ProcessOutput(exitCode: 0, stdout: Data(), stderr: Data())
+        }
+
+        let executor = XcodebuildExecutor(
+            processRunner: runner,
+            catalogProvider: StaticCatalogProvider(catalog: catalog),
+            destinationProvider: StaticDestinationProvider(eligibility: nil)
+        )
+        let config = SimphonyConfiguration(
+            container: .project(Self.poc1ProjectPath),
+            scheme: "PoC1FixtureTests",
+            coverage: CoverageConfiguration(enabled: true, formats: [.json, .cobertura]),
+            outputDirectory: tempOut.path,
+            onlyTesting: ["PoC1FixtureExtraTests"]
+        )
+
+        let outcome = try await executor.execute(configuration: config)
+        #expect(outcome.exitCode == .reportingFailure)
+        let cov = try #require(outcome.report.coverage)
+        #expect(cov.isPartial == true)
+        #expect(cov.coveredLines == 2)
+        #expect(cov.executableLines == 2)
+        #expect(FileManager.default.fileExists(atPath: tempOut.appendingPathComponent("coverage/runtimes/ios-17.0.json").path))
+    }
+
+    @Test("Does not publish misleading 0/0 combined coverage files when all runtimes lack coverage")
+    func allRuntimesMissingCoverageAvoidsZeroByZeroPublication() async throws {
+        let tempOut = FileManager.default.temporaryDirectory
+            .appendingPathComponent("simphony-exec-cov-allmissing-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: tempOut) }
+
+        let catalog = makeCatalog(versions: [
+            OSVersion(major: 17, minor: 0),
+            OSVersion(major: 27, minor: 3),
+        ])
+
+        let enumJSON = """
+        {
+          "errors": [],
+          "values": [{
+            "testPlan": "PoC1FixtureTests",
+            "enabledTests": [
+              { "identifier": "PoC1FixtureExtraTests/ExtraTargetTests/secondTargetIOS17()" },
+              { "identifier": "PoC1FixtureExtraTests/ExtraTargetTests/secondTargetIOS27_3()" }
+            ],
+            "disabledTests": []
+          }]
+        }
+        """
+
+        let runner = RecordingMockProcessRunner { executable, args in
+            if executable.hasSuffix("xcrun") {
+                if args.starts(with: ["xcresulttool", "merge"]),
+                   let outIdx = args.firstIndex(of: "--output-path"), outIdx + 1 < args.count {
+                    try FileManager.default.createDirectory(atPath: args[outIdx + 1], withIntermediateDirectories: true)
+                    return ProcessOutput(exitCode: 0, stdout: Data(), stderr: Data())
+                }
+                if args.starts(with: ["xcresulttool", "get", "content-availability"]) {
+                    return ProcessOutput(exitCode: 0, stdout: Data(#"{"hasCoverage":false,"hasTestResults":true}"#.utf8), stderr: Data())
+                }
+                if args.starts(with: ["xcresulttool", "get", "test-results"]) {
+                    let is17 = (args.last ?? "").contains("17.0")
+                    let id = is17 ? "ExtraTargetTests/secondTargetIOS17()" : "ExtraTargetTests/secondTargetIOS27_3()"
+                    let json = #"{"testNodes":[{"name":"PoC1FixtureExtraTests","nodeType":"Unit test bundle","children":[{"name":"t","nodeIdentifier":"\#(id)","nodeType":"Test Case","result":"Passed","durationInSeconds":0.01}]}]}"#
+                    return ProcessOutput(exitCode: 0, stdout: Data(json.utf8), stderr: Data())
+                }
+            }
+            if args.contains("-enumerate-tests"),
+               let idx = args.firstIndex(of: "-test-enumeration-output-path"), idx + 1 < args.count {
+                try Data(enumJSON.utf8).write(to: URL(fileURLWithPath: args[idx + 1]))
+                return ProcessOutput(exitCode: 0, stdout: Data(), stderr: Data())
+            }
+            if args.contains("test-without-building"),
+               let idx = args.firstIndex(of: "-resultBundlePath"), idx + 1 < args.count {
+                try FileManager.default.createDirectory(atPath: args[idx + 1], withIntermediateDirectories: true)
+                return ProcessOutput(exitCode: 0, stdout: Data(), stderr: Data())
+            }
+            return ProcessOutput(exitCode: 0, stdout: Data(), stderr: Data())
+        }
+
+        let executor = XcodebuildExecutor(
+            processRunner: runner,
+            catalogProvider: StaticCatalogProvider(catalog: catalog),
+            destinationProvider: StaticDestinationProvider(eligibility: nil)
+        )
+        let config = SimphonyConfiguration(
+            container: .project(Self.poc1ProjectPath),
+            scheme: "PoC1FixtureTests",
+            coverage: CoverageConfiguration(enabled: true, formats: [.json, .cobertura]),
+            outputDirectory: tempOut.path,
+            onlyTesting: ["PoC1FixtureExtraTests"]
+        )
+
+        let outcome = try await executor.execute(configuration: config)
+        #expect(outcome.exitCode == .reportingFailure)
+        let cov = try #require(outcome.report.coverage)
+        #expect(cov.isPartial == true)
+        #expect(cov.combinedJSONPath == nil)
+        #expect(cov.coberturaXMLPath == nil)
+        #expect(!FileManager.default.fileExists(atPath: tempOut.appendingPathComponent("coverage/combined.json").path))
+        #expect(!FileManager.default.fileExists(atPath: tempOut.appendingPathComponent("coverage/cobertura.xml").path))
+    }
+
+    @Test("Preserves exit 130 (interrupted) when cancelled during merge, content-availability, or xccov extraction")
+    func cancellationDuringMergeAndCoveragePreservesExit130() async throws {
+        enum CancelPhase: String, CaseIterable {
+            case merge
+            case contentAvailability
+            case xccovArchive
+            case xccovReport
+        }
+
+        let catalog = makeCatalog(versions: [
+            OSVersion(major: 17, minor: 0),
+            OSVersion(major: 27, minor: 3),
+        ])
+
+        let enumJSON = """
+        {
+          "errors": [],
+          "values": [{
+            "testPlan": "PoC1FixtureTests",
+            "enabledTests": [
+              { "identifier": "PoC1FixtureExtraTests/ExtraTargetTests/secondTargetIOS17()" },
+              { "identifier": "PoC1FixtureExtraTests/ExtraTargetTests/secondTargetIOS27_3()" }
+            ],
+            "disabledTests": []
+          }]
+        }
+        """
+
+        let sampleArchive = """
+        { "/repo/Sources/A.swift": [{"line": 1, "isExecutable": true, "executionCount": 1}] }
+        """
+
+        for phase in CancelPhase.allCases {
+            let tempOut = FileManager.default.temporaryDirectory
+                .appendingPathComponent("simphony-cancel-\(phase.rawValue)-\(UUID().uuidString)", isDirectory: true)
+            defer { try? FileManager.default.removeItem(at: tempOut) }
+
+            let runner = RecordingMockProcessRunner { executable, args in
+                if executable.hasSuffix("xcrun") {
+                    if args.starts(with: ["xcresulttool", "merge"]) {
+                        if phase == .merge {
+                            throw CancellationError()
+                        }
+                        if let outIdx = args.firstIndex(of: "--output-path"), outIdx + 1 < args.count {
+                            try FileManager.default.createDirectory(atPath: args[outIdx + 1], withIntermediateDirectories: true)
+                        }
+                        return ProcessOutput(exitCode: 0, stdout: Data(), stderr: Data())
+                    }
+                    if args.starts(with: ["xcresulttool", "get", "content-availability"]) {
+                        if phase == .contentAvailability {
+                            throw CancellationError()
+                        }
+                        return ProcessOutput(exitCode: 0, stdout: Data(#"{"hasCoverage":true,"hasTestResults":true}"#.utf8), stderr: Data())
+                    }
+                    if args.starts(with: ["xcresulttool", "get", "test-results"]) {
+                        let is17 = (args.last ?? "").contains("17.0")
+                        let id = is17 ? "ExtraTargetTests/secondTargetIOS17()" : "ExtraTargetTests/secondTargetIOS27_3()"
+                        let json = #"{"testNodes":[{"name":"PoC1FixtureExtraTests","nodeType":"Unit test bundle","children":[{"name":"t","nodeIdentifier":"\#(id)","nodeType":"Test Case","result":"Passed","durationInSeconds":0.01}]}]}"#
+                        return ProcessOutput(exitCode: 0, stdout: Data(json.utf8), stderr: Data())
+                    }
+                    if args.starts(with: ["xccov", "view", "--archive", "--json"]) {
+                        if phase == .xccovArchive {
+                            throw CancellationError()
+                        }
+                        return ProcessOutput(exitCode: 0, stdout: Data(sampleArchive.utf8), stderr: Data())
+                    }
+                    if args.starts(with: ["xccov", "view", "--report", "--json"]) {
+                        if phase == .xccovReport {
+                            throw CancellationError()
+                        }
+                        return ProcessOutput(exitCode: 0, stdout: Data(#"{"targets":[]}"#.utf8), stderr: Data())
+                    }
+                }
+                if args.contains("-enumerate-tests"),
+                   let idx = args.firstIndex(of: "-test-enumeration-output-path"), idx + 1 < args.count {
+                    try Data(enumJSON.utf8).write(to: URL(fileURLWithPath: args[idx + 1]))
+                    return ProcessOutput(exitCode: 0, stdout: Data(), stderr: Data())
+                }
+                if args.contains("test-without-building"),
+                   let idx = args.firstIndex(of: "-resultBundlePath"), idx + 1 < args.count {
+                    try FileManager.default.createDirectory(atPath: args[idx + 1], withIntermediateDirectories: true)
+                    return ProcessOutput(exitCode: 0, stdout: Data(), stderr: Data())
+                }
+                return ProcessOutput(exitCode: 0, stdout: Data(), stderr: Data())
+            }
+
+            let executor = XcodebuildExecutor(
+                processRunner: runner,
+                catalogProvider: StaticCatalogProvider(catalog: catalog),
+                destinationProvider: StaticDestinationProvider(eligibility: nil)
+            )
+            let config = SimphonyConfiguration(
+                container: .project(Self.poc1ProjectPath),
+                scheme: "PoC1FixtureTests",
+                coverage: CoverageConfiguration(enabled: true, formats: [.json, .cobertura]),
+                outputDirectory: tempOut.path,
+                onlyTesting: ["PoC1FixtureExtraTests"]
+            )
+
+            let outcome = try await executor.execute(configuration: config)
+            #expect(outcome.exitCode == .interrupted, "Expected exit 130 for cancellation during \(phase.rawValue)")
+            let persisted = try JSONDecoder().decode(
+                SimphonyReport.self,
+                from: Data(contentsOf: tempOut.appendingPathComponent("report.json"))
+            )
+            #expect(persisted.exitCode == SimphonyExitCode.interrupted.rawValue)
+        }
+    }
+
+    @Test("Marks coverage as partial when a scheduled test is missing from xcresult even though hasCoverage is true")
+    func missingScheduledTestMarksCoveragePartial() async throws {
+        let tempOut = FileManager.default.temporaryDirectory
+            .appendingPathComponent("simphony-exec-cov-incomplete-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: tempOut) }
+
+        let catalog = makeCatalog(versions: [OSVersion(major: 27, minor: 3)])
+
+        let enumJSON = """
+        {
+          "errors": [],
+          "values": [{
+            "testPlan": "PoC1FixtureTests",
+            "enabledTests": [
+              { "identifier": "PoC1FixtureExtraTests/ExtraTargetTests/secondTargetIOS27_3()" },
+              { "identifier": "PoC1FixtureTests/TopLevelRuntimeTests/unconstrainedRunsEverywhere()" }
+            ],
+            "disabledTests": []
+          }]
+        }
+        """
+
+        // Only 1 of 2 scheduled tests appears in xcresult -> executionError (exit 5), yet hasCoverage=true!
+        let partialTestsJSON = """
+        {
+          "testNodes": [{
+            "name": "PoC1FixtureExtraTests",
+            "nodeType": "Unit test bundle",
+            "children": [{
+              "name": "secondTargetIOS27_3",
+              "nodeIdentifier": "ExtraTargetTests/secondTargetIOS27_3()",
+              "nodeType": "Test Case",
+              "result": "Passed",
+              "durationInSeconds": 0.01
+            }]
+          }]
+        }
+        """
+
+        let archive = """
+        { "/repo/Sources/Feature.swift": [{"line": 1, "isExecutable": true, "executionCount": 1}] }
+        """
+
+        let runner = RecordingMockProcessRunner { executable, args in
+            if executable.hasSuffix("xcrun") {
+                if args.starts(with: ["xcresulttool", "get", "content-availability"]) {
+                    return ProcessOutput(exitCode: 0, stdout: Data(#"{"hasCoverage":true,"hasTestResults":true}"#.utf8), stderr: Data())
+                }
+                if args.starts(with: ["xcresulttool", "get", "test-results"]) {
+                    return ProcessOutput(exitCode: 0, stdout: Data(partialTestsJSON.utf8), stderr: Data())
+                }
+                if args.starts(with: ["xccov", "view", "--archive", "--json"]) {
+                    return ProcessOutput(exitCode: 0, stdout: Data(archive.utf8), stderr: Data())
+                }
+                if args.starts(with: ["xccov", "view", "--report", "--json"]) {
+                    return ProcessOutput(exitCode: 0, stdout: Data(#"{"targets":[]}"#.utf8), stderr: Data())
+                }
+            }
+            if args.contains("-enumerate-tests"),
+               let idx = args.firstIndex(of: "-test-enumeration-output-path"), idx + 1 < args.count {
+                try Data(enumJSON.utf8).write(to: URL(fileURLWithPath: args[idx + 1]))
+                return ProcessOutput(exitCode: 0, stdout: Data(), stderr: Data())
+            }
+            if args.contains("test-without-building"),
+               let idx = args.firstIndex(of: "-resultBundlePath"), idx + 1 < args.count {
+                try FileManager.default.createDirectory(atPath: args[idx + 1], withIntermediateDirectories: true)
+                return ProcessOutput(exitCode: 0, stdout: Data(), stderr: Data())
+            }
+            return ProcessOutput(exitCode: 0, stdout: Data(), stderr: Data())
+        }
+
+        let executor = XcodebuildExecutor(
+            processRunner: runner,
+            catalogProvider: StaticCatalogProvider(catalog: catalog),
+            destinationProvider: StaticDestinationProvider(eligibility: nil)
+        )
+        let config = SimphonyConfiguration(
+            container: .project(Self.poc1ProjectPath),
+            scheme: "PoC1FixtureTests",
+            coverage: CoverageConfiguration(enabled: true, formats: [.json, .cobertura]),
+            outputDirectory: tempOut.path,
+            onlyTesting: [
+                "PoC1FixtureExtraTests/ExtraTargetTests/secondTargetIOS27_3()",
+                "PoC1FixtureTests/TopLevelRuntimeTests/unconstrainedRunsEverywhere()",
+            ]
+        )
+
+        let outcome = try await executor.execute(configuration: config)
+        #expect(outcome.exitCode == .executionFailure)
+        let cov = try #require(outcome.report.coverage)
+        #expect(cov.isPartial == true)
+        #expect(cov.coveredLines == 1)
+    }
+
+    @Test("Never advertises unpublished coverage paths in report.json when coverage publication fails")
+    func failedCoveragePublicationNeverAdvertisesNonExistentPaths() async throws {
+        let tempOut = FileManager.default.temporaryDirectory
+            .appendingPathComponent("simphony-exec-cov-pubfail-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: tempOut) }
+
+        let catalog = makeCatalog(versions: [OSVersion(major: 27, minor: 3)])
+        let enumJSON = """
+        {
+          "errors": [],
+          "values": [{
+            "testPlan": "PoC1FixtureTests",
+            "enabledTests": [
+              { "identifier": "PoC1FixtureExtraTests/ExtraTargetTests/secondTargetIOS27_3()" }
+            ],
+            "disabledTests": []
+          }]
+        }
+        """
+        let testsJSON = """
+        {
+          "testNodes": [{
+            "name": "PoC1FixtureExtraTests",
+            "nodeType": "Unit test bundle",
+            "children": [{
+              "name": "secondTargetIOS27_3",
+              "nodeIdentifier": "ExtraTargetTests/secondTargetIOS27_3()",
+              "nodeType": "Test Case",
+              "result": "Passed",
+              "durationInSeconds": 0.01
+            }]
+          }]
+        }
+        """
+        let archive = """
+        { "/repo/Sources/Feature.swift": [{"line": 1, "isExecutable": true, "executionCount": 1}] }
+        """
+
+        let runner = RecordingMockProcessRunner { executable, args in
+            if executable.hasSuffix("xcrun") {
+                if args.starts(with: ["xcresulttool", "get", "content-availability"]) {
+                    return ProcessOutput(exitCode: 0, stdout: Data(#"{"hasCoverage":true,"hasTestResults":true}"#.utf8), stderr: Data())
+                }
+                if args.starts(with: ["xcresulttool", "get", "test-results"]) {
+                    return ProcessOutput(exitCode: 0, stdout: Data(testsJSON.utf8), stderr: Data())
+                }
+                if args.starts(with: ["xccov", "view", "--archive", "--json"]) {
+                    // Create `coverage/combined.json` as a directory right before publication to force a deterministic write failure.
+                    let blocker = tempOut.appendingPathComponent("coverage/combined.json", isDirectory: true)
+                    try FileManager.default.createDirectory(at: blocker, withIntermediateDirectories: true)
+                    return ProcessOutput(exitCode: 0, stdout: Data(archive.utf8), stderr: Data())
+                }
+                if args.starts(with: ["xccov", "view", "--report", "--json"]) {
+                    return ProcessOutput(exitCode: 0, stdout: Data(#"{"targets":[]}"#.utf8), stderr: Data())
+                }
+            }
+            if args.contains("-enumerate-tests"),
+               let idx = args.firstIndex(of: "-test-enumeration-output-path"), idx + 1 < args.count {
+                try Data(enumJSON.utf8).write(to: URL(fileURLWithPath: args[idx + 1]))
+                return ProcessOutput(exitCode: 0, stdout: Data(), stderr: Data())
+            }
+            if args.contains("test-without-building"),
+               let idx = args.firstIndex(of: "-resultBundlePath"), idx + 1 < args.count {
+                try FileManager.default.createDirectory(atPath: args[idx + 1], withIntermediateDirectories: true)
+                return ProcessOutput(exitCode: 0, stdout: Data(), stderr: Data())
+            }
+            return ProcessOutput(exitCode: 0, stdout: Data(), stderr: Data())
+        }
+
+        let executor = XcodebuildExecutor(
+            processRunner: runner,
+            catalogProvider: StaticCatalogProvider(catalog: catalog),
+            destinationProvider: StaticDestinationProvider(eligibility: nil)
+        )
+        let config = SimphonyConfiguration(
+            container: .project(Self.poc1ProjectPath),
+            scheme: "PoC1FixtureTests",
+            coverage: CoverageConfiguration(enabled: true, formats: [.json, .cobertura]),
+            outputDirectory: tempOut.path,
+            onlyTesting: ["PoC1FixtureExtraTests/ExtraTargetTests/secondTargetIOS27_3()"]
+        )
+
+        let outcome = try await executor.execute(configuration: config)
+        #expect(outcome.exitCode == .reportingFailure)
+        let cov = try #require(outcome.report.coverage)
+        #expect(cov.combinedJSONPath == nil)
+        #expect(cov.coberturaXMLPath == nil)
+        #expect(cov.runtimes.allSatisfy { $0.reportPath == nil })
+
+        let persisted = try JSONDecoder().decode(
+            SimphonyReport.self,
+            from: Data(contentsOf: tempOut.appendingPathComponent("report.json"))
+        )
+        #expect(persisted.exitCode == SimphonyExitCode.reportingFailure.rawValue)
+        #expect(persisted.coverage?.combinedJSONPath == nil)
+        #expect(persisted.coverage?.coberturaXMLPath == nil)
+    }
+
+    @Test("Fails closed with reportingFailure (exit 7) when stale output directory cannot be removed")
+    func failClosedOnNonENOENTCleanupError() async throws {
+        let tempOut = FileManager.default.temporaryDirectory
+            .appendingPathComponent("simphony-exec-cleanupfail-\(UUID().uuidString)", isDirectory: true)
+        let coverageDir = tempOut.appendingPathComponent("coverage", isDirectory: true)
+        let staleFile = coverageDir.appendingPathComponent("stale.json")
+        try FileManager.default.createDirectory(at: coverageDir, withIntermediateDirectories: true)
+        try Data("{}".utf8).write(to: staleFile)
+
+        // Make `coverage/` read-only so deleting its child fails with EACCES (non-ENOENT).
+        try FileManager.default.setAttributes([.posixPermissions: 0o555], ofItemAtPath: coverageDir.path)
+        defer {
+            try? FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: coverageDir.path)
+            try? FileManager.default.removeItem(at: tempOut)
+        }
+
+        let catalog = makeCatalog(versions: [OSVersion(major: 27, minor: 3)])
+        let runner = RecordingMockProcessRunner { _, _ in
+            ProcessOutput(exitCode: 0, stdout: Data(), stderr: Data())
+        }
+        let executor = XcodebuildExecutor(
+            processRunner: runner,
+            catalogProvider: StaticCatalogProvider(catalog: catalog),
+            destinationProvider: StaticDestinationProvider(eligibility: nil)
+        )
+        let config = SimphonyConfiguration(
+            container: .project(Self.poc1ProjectPath),
+            scheme: "PoC1FixtureTests",
+            outputDirectory: tempOut.path,
+            onlyTesting: ["PoC1FixtureExtraTests"]
+        )
+
+        let outcome = try await executor.execute(configuration: config)
+        #expect(outcome.exitCode == .reportingFailure)
+        #expect(runner.commands.isEmpty)
+        #expect(outcome.report.errors.contains { $0.contains("Failed to clean previous output artifacts") })
+    }
+
+    @Test("Preserves rebuild identity through failed group outcome when xcresult test parsing fails but coverage is readable")
+    func failedGroupOutcomePreservesRebuildIdentityForCoverageNormalization() async throws {
+        let tempOut = FileManager.default.temporaryDirectory
+            .appendingPathComponent("simphony-exec-failed-rebuild-cov-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: tempOut) }
+
+        let catalog = makeCatalog(versions: [
+            OSVersion(major: 17, minor: 0),
+            OSVersion(major: 27, minor: 3),
+        ])
+
+        let enumJSON = """
+        {
+          "errors": [],
+          "values": [{
+            "testPlan": "PoC1FixtureTests",
+            "enabledTests": [
+              { "identifier": "PoC1FixtureExtraTests/ExtraTargetTests/secondTargetIOS17()" },
+              { "identifier": "PoC1FixtureExtraTests/ExtraTargetTests/secondTargetIOS27_3()" }
+            ],
+            "disabledTests": []
+          }]
+        }
+        """
+
+        let ios27TestsJSON = """
+        {
+          "testNodes": [{
+            "name": "PoC1FixtureExtraTests",
+            "nodeType": "Unit test bundle",
+            "children": [{
+              "name": "secondTargetIOS27_3",
+              "nodeIdentifier": "ExtraTargetTests/secondTargetIOS27_3()",
+              "nodeType": "Test Case",
+              "result": "Passed",
+              "durationInSeconds": 0.01
+            }]
+          }]
+        }
+        """
+
+        let genPaths = OSAllocatedUnfairLock(initialState: [String: String]())
+
+        let runner = RecordingMockProcessRunner { executable, args in
+            if args.first == "build-for-testing",
+               let ddIdx = args.firstIndex(of: "-derivedDataPath"), ddIdx + 1 < args.count {
+                let ddURL = URL(fileURLWithPath: args[ddIdx + 1])
+                let genFile = ddURL.appendingPathComponent("Build/Intermediates.noindex/Generated.swift")
+                try FileManager.default.createDirectory(at: genFile.deletingLastPathComponent(), withIntermediateDirectories: true)
+                try Data("func generated() { _ = 1; _ = 2 }\n".utf8).write(to: genFile)
+                let key = ddURL.lastPathComponent.contains("17.0") ? "17.0" : "27.3"
+                genPaths.withLock { $0[key] = genFile.standardizedFileURL.path }
+                return ProcessOutput(exitCode: 0, stdout: Data(), stderr: Data())
+            }
+            if executable.hasSuffix("xcrun") {
+                if args.starts(with: ["xcresulttool", "merge"]),
+                   let outIdx = args.firstIndex(of: "--output-path"), outIdx + 1 < args.count {
+                    try FileManager.default.createDirectory(atPath: args[outIdx + 1], withIntermediateDirectories: true)
+                    return ProcessOutput(exitCode: 0, stdout: Data(), stderr: Data())
+                }
+                if args.starts(with: ["xcresulttool", "get", "content-availability"]) {
+                    return ProcessOutput(exitCode: 0, stdout: Data(#"{"hasCoverage":true,"hasTestResults":true}"#.utf8), stderr: Data())
+                }
+                if args.starts(with: ["xcresulttool", "get", "test-results"]) {
+                    if (args.last ?? "").contains("17.0") {
+                        // Simulate unreadable test results JSON while coverage remains readable.
+                        return ProcessOutput(exitCode: 1, stdout: Data(), stderr: Data("corrupt test-results".utf8))
+                    }
+                    return ProcessOutput(exitCode: 0, stdout: Data(ios27TestsJSON.utf8), stderr: Data())
+                }
+                if args.starts(with: ["xccov", "view", "--archive", "--json"]) {
+                    let is17 = (args.last ?? "").contains("17.0")
+                    let key = is17 ? "17.0" : "27.3"
+                    let path = genPaths.withLock { $0[key] ?? "" }
+                    let l1 = is17 ? 1 : 0
+                    let l2 = is17 ? 0 : 1
+                    let payload = #"{"\#(path)":[{"line":1,"isExecutable":true,"executionCount":\#(l1)},{"line":2,"isExecutable":true,"executionCount":\#(l2)}]}"#
+                    return ProcessOutput(exitCode: 0, stdout: Data(payload.utf8), stderr: Data())
+                }
+                if args.starts(with: ["xccov", "view", "--report", "--json"]) {
+                    return ProcessOutput(exitCode: 0, stdout: Data(#"{"targets":[]}"#.utf8), stderr: Data())
+                }
+            }
+            if args.contains("-enumerate-tests"),
+               let idx = args.firstIndex(of: "-test-enumeration-output-path"), idx + 1 < args.count {
+                try Data(enumJSON.utf8).write(to: URL(fileURLWithPath: args[idx + 1]))
+                return ProcessOutput(exitCode: 0, stdout: Data(), stderr: Data())
+            }
+            if args.contains("test-without-building"),
+               let idx = args.firstIndex(of: "-resultBundlePath"), idx + 1 < args.count {
+                try FileManager.default.createDirectory(atPath: args[idx + 1], withIntermediateDirectories: true)
+                return ProcessOutput(exitCode: 0, stdout: Data(), stderr: Data())
+            }
+            return ProcessOutput(exitCode: 0, stdout: Data(), stderr: Data())
+        }
+
+        let executor = XcodebuildExecutor(
+            processRunner: runner,
+            catalogProvider: StaticCatalogProvider(catalog: catalog),
+            destinationProvider: StaticDestinationProvider(eligibility: nil)
+        )
+        let config = SimphonyConfiguration(
+            container: .project(Self.poc1ProjectPath),
+            scheme: "PoC1FixtureTests",
+            reuseBuild: false,
+            coverage: CoverageConfiguration(enabled: true, formats: [.json]),
+            outputDirectory: tempOut.path,
+            onlyTesting: ["PoC1FixtureExtraTests"]
+        )
+
+        let outcome = try await executor.execute(configuration: config)
+        #expect(outcome.exitCode == .reportingFailure)
+        let cov = try #require(outcome.report.coverage)
+        #expect(cov.isPartial == true)
+        // Identical generated file under primary and rebuilt DerivedData must merge into 1 file (2/2), NOT 2 files (2/4).
+        #expect(cov.coveredLines == 2)
+        #expect(cov.executableLines == 2)
     }
 }

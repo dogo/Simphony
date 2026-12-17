@@ -2,6 +2,17 @@
 
 All notable changes to Simphony will be documented in this file.
 
+## [0.2.0] - 2026-12-17
+
+### Added
+- Automatic `.xcresult` consolidation (`XCResultMerger`) producing `xcresults/combined.xcresult` across all executed runtimes (via `xcrun xcresulttool merge` for two or more runtimes, or direct copy for a single runtime) while preserving per-runtime bundles.
+- Combined multi-runtime code coverage (`--coverage`, `--coverage-format json,cobertura`, and `coverage:` in `simphony.yml`) using a single instrumented `build-for-testing -enableCodeCoverage YES` build reused across simulators.
+- Exact line-level coverage aggregation (`CoverageCollector`, `CoverageModels`) derived from `xccov view --archive --json` (`stdout`) to union exclusive lines and sum shared line execution counts without averaging percentages or triggering `xccov --report` overload/SPM target duplication bugs.
+- Cobertura XML formatter (`CoberturaReportFormatter`) writing `coverage/cobertura.xml`, alongside `coverage/combined.json` and per-runtime `coverage/runtimes/<runtime>.json` reports published transactionally.
+- Per-runtime coverage availability checks (`xcresulttool get content-availability`) with explicit partial-coverage reporting (`coverage.isPartial`, `missingRuntimes`, warnings, and console banner).
+- Optional additive `combinedXCResultPath` and `coverage` summary fields in `SimphonyReport` (`report.json`, keeping `schemaVersion = 1`) and `ConsoleReportFormatter` coverage summary output.
+- Automatic cleanup of stale `xcresults/` and `coverage/` directories at run start under `OutputDirectoryLock`.
+
 ## [0.1.3] - 2026-12-17
 
 ### Fixed

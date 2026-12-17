@@ -31,6 +31,34 @@ public struct ConsoleReportFormatter: Sendable {
             }
         }
 
+        if let coverage = report.coverage {
+            lines.append("")
+            let header = coverage.isPartial ? "Code Coverage (Partial):" : "Code Coverage:"
+            lines.append(header)
+            for runtime in coverage.runtimes {
+                if runtime.hasCoverage {
+                    let pct = String(format: "%.2f%%", runtime.lineCoverage * 100)
+                    lines.append("  \(runtime.runtimeName) (\(runtime.runtimeVersion)): \(pct) (\(runtime.coveredLines)/\(runtime.executableLines) lines)")
+                } else {
+                    lines.append("  \(runtime.runtimeName) (\(runtime.runtimeVersion)): unavailable")
+                }
+            }
+            if coverage.executableLines > 0 {
+                let combinedPct = String(format: "%.2f%%", coverage.lineCoverage * 100)
+                lines.append("  Combined: \(combinedPct) (\(coverage.coveredLines)/\(coverage.executableLines) lines)")
+            } else {
+                lines.append("  Combined: unavailable")
+            }
+            if coverage.isPartial {
+                if !coverage.missingRuntimes.isEmpty {
+                    lines.append("  ! Partial coverage — missing: \(coverage.missingRuntimes.joined(separator: ", "))")
+                }
+                if !coverage.incompleteRuntimes.isEmpty {
+                    lines.append("  ! Partial coverage — incomplete: \(coverage.incompleteRuntimes.joined(separator: ", "))")
+                }
+            }
+        }
+
         if !report.missingRequirements.isEmpty {
             lines.append("")
             lines.append("Missing Runtimes:")
@@ -65,6 +93,17 @@ public struct ConsoleReportFormatter: Sendable {
 
         if let outputDirectory {
             lines.append("Artifacts: \(outputDirectory)")
+        }
+        if let combinedXCResultPath = report.combinedXCResultPath {
+            lines.append("Combined XCResult: \(combinedXCResultPath)")
+        }
+        if let coverage = report.coverage {
+            if let jsonPath = coverage.combinedJSONPath {
+                lines.append("Coverage JSON: \(jsonPath)")
+            }
+            if let coberturaPath = coverage.coberturaXMLPath {
+                lines.append("Coverage Cobertura: \(coberturaPath)")
+            }
         }
 
         return lines.joined(separator: "\n")
