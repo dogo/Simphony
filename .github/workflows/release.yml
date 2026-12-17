@@ -16,7 +16,7 @@ permissions:
 
 jobs:
   verify:
-    runs-on: macos-15
+    runs-on: xcode-27
     outputs:
       sha: ${{ steps.ref.outputs.sha }}
       tag: ${{ steps.ref.outputs.tag }}
@@ -26,6 +26,24 @@ jobs:
         uses: actions/checkout@v7
         with:
           ref: ${{ inputs.tag || github.ref }}
+
+      - name: Record Swift toolchain version
+        id: swift
+        run: |
+          SWIFT_INFO="$(swift --version)"
+          printf '%s\n' "${SWIFT_INFO}"
+          TOOLCHAIN_KEY="$(printf '%s' "${SWIFT_INFO}" | shasum -a 256 | awk '{print substr($1, 1, 16)}')"
+          echo "key=${TOOLCHAIN_KEY}" >> "${GITHUB_OUTPUT}"
+
+      - name: Cache SwiftPM build and packages
+        uses: actions/cache@v6
+        with:
+          path: |
+            CLI/.build
+            ~/Library/Caches/org.swift.swiftpm
+          key: cli-build-${{ runner.os }}-${{ runner.arch }}-${{ steps.swift.outputs.key }}-${{ hashFiles('Package.swift', 'CLI/Package.swift', 'CLI/Package.resolved') }}
+          restore-keys: |
+            cli-build-${{ runner.os }}-${{ runner.arch }}-${{ steps.swift.outputs.key }}-
 
       - name: Record verified commit SHA and tag
         id: ref
@@ -45,7 +63,7 @@ jobs:
 
   release:
     needs: verify
-    runs-on: macos-15
+    runs-on: xcode-27
     outputs:
       tag: ${{ needs.verify.outputs.tag }}
       version: ${{ needs.verify.outputs.version }}
@@ -54,6 +72,25 @@ jobs:
         uses: actions/checkout@v7
         with:
           ref: ${{ needs.verify.outputs.sha }}
+
+      - name: Record Swift toolchain version
+        id: swift
+        run: |
+          SWIFT_INFO="$(swift --version)"
+          printf '%s\n' "${SWIFT_INFO}"
+          TOOLCHAIN_KEY="$(printf '%s' "${SWIFT_INFO}" | shasum -a 256 | awk '{print substr($1, 1, 16)}')"
+          echo "key=${TOOLCHAIN_KEY}" >> "${GITHUB_OUTPUT}"
+
+      - name: Cache SwiftPM release build and packages
+        uses: actions/cache@v6
+        with:
+          path: |
+            CLI/.build
+            ~/Library/Caches/org.swift.swiftpm
+          key: cli-release-${{ runner.os }}-${{ runner.arch }}-${{ steps.swift.outputs.key }}-${{ hashFiles('Package.swift', 'CLI/Package.swift', 'CLI/Package.resolved') }}
+          restore-keys: |
+            cli-release-${{ runner.os }}-${{ runner.arch }}-${{ steps.swift.outputs.key }}-
+            cli-build-${{ runner.os }}-${{ runner.arch }}-${{ steps.swift.outputs.key }}-
 
       - name: Build and package universal + per-arch macOS archives
         run: ./scripts/package-release.sh "${{ needs.verify.outputs.version }}" --output dist --arch-mode universal
