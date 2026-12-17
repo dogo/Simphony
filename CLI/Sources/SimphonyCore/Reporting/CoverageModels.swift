@@ -40,6 +40,9 @@ public struct FileCoverage: Sendable, Hashable, Codable {
     }
 }
 
+/// Groups global file-level coverage by target membership.
+/// When a source file belongs to multiple targets (e.g. a statically linked SPM library and its test target),
+/// the file's combined line coverage is reflected in each member target; do not sum target totals to compute global coverage.
 public struct TargetCoverage: Sendable, Hashable, Codable {
     public let name: String
     public let coveredLines: Int
@@ -127,6 +130,8 @@ public struct CombinedCoverageReport: Sendable, Hashable, Codable {
     public let schemaVersion: Int
     public let isPartial: Bool
     public let missingRuntimes: [String]
+    public let incompleteRuntimes: [String]
+    public let partialReasons: [String]
     public let coveredLines: Int
     public let executableLines: Int
     public let lineCoverage: Double
@@ -138,6 +143,8 @@ public struct CombinedCoverageReport: Sendable, Hashable, Codable {
         schemaVersion: Int = 1,
         isPartial: Bool,
         missingRuntimes: [String],
+        incompleteRuntimes: [String] = [],
+        partialReasons: [String] = [],
         runtimes: [RuntimeCoverageSummary],
         targets: [TargetCoverage],
         files: [FileCoverage]
@@ -145,6 +152,8 @@ public struct CombinedCoverageReport: Sendable, Hashable, Codable {
         self.schemaVersion = schemaVersion
         self.isPartial = isPartial
         self.missingRuntimes = missingRuntimes
+        self.incompleteRuntimes = incompleteRuntimes
+        self.partialReasons = partialReasons
         self.runtimes = runtimes
         self.targets = targets.sorted { $0.name < $1.name }
         let sortedFiles = files.sorted { $0.path < $1.path }
@@ -162,16 +171,34 @@ public struct CombinedCoverageReport: Sendable, Hashable, Codable {
 
     public func makeSummary(
         combinedJSONPath: String?,
-        coberturaXMLPath: String?
+        coberturaXMLPath: String?,
+        runtimeReportPaths: [String: String]? = nil
     ) -> CoverageSummary {
-        CoverageSummary(
+        let adjustedRuntimes: [RuntimeCoverageSummary] = if let runtimeReportPaths {
+            runtimes.map { runtime in
+                RuntimeCoverageSummary(
+                    runtimeVersion: runtime.runtimeVersion,
+                    runtimeName: runtime.runtimeName,
+                    hasCoverage: runtime.hasCoverage,
+                    coveredLines: runtime.coveredLines,
+                    executableLines: runtime.executableLines,
+                    reportPath: runtimeReportPaths[runtime.runtimeName]
+                )
+            }
+        } else {
+            runtimes
+        }
+
+        return CoverageSummary(
             isPartial: isPartial,
             missingRuntimes: missingRuntimes,
+            incompleteRuntimes: incompleteRuntimes,
+            partialReasons: partialReasons,
             coveredLines: coveredLines,
             executableLines: executableLines,
             combinedJSONPath: combinedJSONPath,
             coberturaXMLPath: coberturaXMLPath,
-            runtimes: runtimes
+            runtimes: adjustedRuntimes
         )
     }
 }
@@ -179,6 +206,8 @@ public struct CombinedCoverageReport: Sendable, Hashable, Codable {
 public struct CoverageSummary: Sendable, Hashable, Codable {
     public let isPartial: Bool
     public let missingRuntimes: [String]
+    public let incompleteRuntimes: [String]
+    public let partialReasons: [String]
     public let coveredLines: Int
     public let executableLines: Int
     public let lineCoverage: Double
@@ -189,6 +218,8 @@ public struct CoverageSummary: Sendable, Hashable, Codable {
     public init(
         isPartial: Bool,
         missingRuntimes: [String],
+        incompleteRuntimes: [String] = [],
+        partialReasons: [String] = [],
         coveredLines: Int,
         executableLines: Int,
         combinedJSONPath: String?,
@@ -197,6 +228,8 @@ public struct CoverageSummary: Sendable, Hashable, Codable {
     ) {
         self.isPartial = isPartial
         self.missingRuntimes = missingRuntimes
+        self.incompleteRuntimes = incompleteRuntimes
+        self.partialReasons = partialReasons
         self.coveredLines = coveredLines
         self.executableLines = executableLines
         lineCoverage = executableLines > 0 ? Double(coveredLines) / Double(executableLines) : 0

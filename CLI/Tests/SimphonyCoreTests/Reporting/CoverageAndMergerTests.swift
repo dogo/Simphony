@@ -348,4 +348,143 @@ struct CoverageAndMergerTests {
         #expect(console.contains("Coverage JSON: /tmp/out/coverage/combined.json"))
         #expect(console.contains("Coverage Cobertura: /tmp/out/coverage/cobertura.xml"))
     }
+
+    @Test("XCResultMerger stages merge atomically and leaves no partial combined.xcresult on failure")
+    func xcresultMergerDoesNotLeavePartialBundleOnFailure() async throws {
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("simphony-merger-fail-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let first = tempDir.appendingPathComponent("ios-17.0.xcresult", isDirectory: true)
+        let second = tempDir.appendingPathComponent("ios-27.3.xcresult", isDirectory: true)
+        try FileManager.default.createDirectory(at: first, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: second, withIntermediateDirectories: true)
+
+        let combinedPath = tempDir.appendingPathComponent("combined.xcresult").path
+
+        let runner = StubProcessRunner { _, args in
+            if args.starts(with: ["xcresulttool", "merge"]),
+               let outIdx = args.firstIndex(of: "--output-path"), outIdx + 1 < args.count {
+                // Simulate xcresulttool writing partial output before failing.
+                try FileManager.default.createDirectory(atPath: args[outIdx + 1], withIntermediateDirectories: true)
+                try Data("partial".utf8).write(
+                    to: URL(fileURLWithPath: args[outIdx + 1]).appendingPathComponent("partial.tmp")
+                )
+            }
+            return ProcessOutput(exitCode: 1, stdout: Data(), stderr: Data("corrupt bundle".utf8))
+        }
+
+        let merger = XCResultMerger(processRunner: runner)
+        await #expect(throws: XCResultMergeError.self) {
+            _ = try await merger.merge(xcresultPaths: [first.path, second.path], outputPath: combinedPath)
+        }
+        #expect(!FileManager.default.fileExists(atPath: combinedPath))
+    }
+
+    @Test("CoverageCollector warns when xccov --report target membership lookup fails")
+    func coverageCollectorWarnsOnTargetMembershipFailure() async throws {
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("simphony-cov-membership-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let archive = """
+        {
+          "/repo/Sources/App.swift": [
+            {"line": 1, "isExecutable": true, "executionCount": 1}
+          ]
+        }
+        """
+
+        let runner = StubProcessRunner { _, args in
+            if args.starts(with: ["xcresulttool", "get", "content-availability"]) {
+                return ProcessOutput(exitCode: 0, stdout: Data(#"{"hasCoverage":true}"#.utf8), stderr: Data())
+            }
+            if args.starts(with: ["xccov", "view", "--archive", "--json"]) {
+                return ProcessOutput(exitCode: 0, stdout: Data(archive.utf8), stderr: Data())
+            }
+            if args.starts(with: ["xccov", "view", "--report", "--json"]) {
+                return ProcessOutput(exitCode: 1, stdout: Data(), stderr: Data("report unavailable".utf8))
+            }
+            return ProcessOutput(exitCode: 1, stdout: Data(), stderr: Data())
+        }
+
+        let collector = CoverageCollector(processRunner: runner)
+        let result = try await collector.collect(
+            inputs: [
+                RuntimeCoverageInput(
+                    runtimeVersion: OSVersion(major: 17, minor: 0),
+                    runtimeName: "iOS 17.0",
+                    slug: "ios-17.0",
+                    xcresultPath: "/tmp/ios-17.0.xcresult"
+                ),
+            ],
+            coverageRuntimesDirectory: tempDir
+        )
+
+        #expect(result.combined.coveredLines == 1)
+        #expect(result.warnings.contains { $0.localizedCaseInsensitiveContains("target membership") })
+    }
+
+    @Test("Normalizes rebuild DerivedData source paths only when SHA-256 matches and flags unverified paths as partial")
+    func rebuildDerivedDataPathNormalization() throws {
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("simphony-rebuild-norm-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let primaryDD = tempDir.appendingPathComponent("DerivedData", isDirectory: true)
+        let rebuildDD = tempDir.appendingPathComponent("DerivedData-fallback-ios-27.3", isDirectory: true)
+
+        let sameRelPath = "SourcePackages/checkouts/Foo/Sources/Logic.swift"
+        let diffRelPath = "Build/Intermediates.noindex/Generated/Config.swift"
+
+        let primarySame = primaryDD.appendingPathComponent(sameRelPath)
+        let rebuildSame = rebuildDD.appendingPathComponent(sameRelPath)
+        let primaryDiff = primaryDD.appendingPathComponent(diffRelPath)
+        let rebuildDiff = rebuildDD.appendingPathComponent(diffRelPath)
+
+        for url in [primarySame, rebuildSame, primaryDiff, rebuildDiff] {
+            try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+        }
+        try Data("func logic() { return 1 }\n".utf8).write(to: primarySame)
+        try Data("func logic() { return 1 }\n".utf8).write(to: rebuildSame)
+        try Data("let buildID = 1\n".utf8).write(to: primaryDiff)
+        try Data("let buildID = 2\n".utf8).write(to: rebuildDiff)
+
+        let primaryArchive: [String: [LineCoverage]] = [
+            primarySame.standardizedFileURL.path: [
+                LineCoverage(line: 10, isExecutable: true, executionCount: 1),
+                LineCoverage(line: 11, isExecutable: true, executionCount: 0),
+            ],
+        ]
+        let rebuildArchive: [String: [LineCoverage]] = [
+            rebuildSame.standardizedFileURL.path: [
+                LineCoverage(line: 10, isExecutable: true, executionCount: 0),
+                LineCoverage(line: 11, isExecutable: true, executionCount: 1),
+            ],
+            rebuildDiff.standardizedFileURL.path: [
+                LineCoverage(line: 1, isExecutable: true, executionCount: 1),
+            ],
+        ]
+
+        let normalized = CoverageCollector.normalizeRebuildDerivedDataPaths(
+            archive: rebuildArchive,
+            targetMembership: [:],
+            runtimeDerivedDataPath: rebuildDD.path,
+            primaryDerivedDataPath: primaryDD.path
+        )
+
+        // Identical SHA-256 file is remapped to primary path and merges cleanly to 2/2 (100%).
+        #expect(normalized.archive[primarySame.standardizedFileURL.path] != nil)
+        #expect(normalized.archive[rebuildSame.standardizedFileURL.path] == nil)
+
+        // Divergent file is NOT blindly merged and is reported in unverifiedPaths.
+        #expect(normalized.unverifiedPaths == [rebuildDiff.standardizedFileURL.path])
+
+        let merged = CoverageCollector.mergeArchives([primaryArchive, normalized.archive])
+        let logicLines = try #require(merged[primarySame.standardizedFileURL.path])
+        let covered = logicLines.filter { $0.isExecutable && $0.executionCount > 0 }.count
+        #expect(covered == 2)
+        #expect(logicLines.count == 2)
+    }
 }

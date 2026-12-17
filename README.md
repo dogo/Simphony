@@ -187,6 +187,11 @@ coverage:
         └── ios-26.2.json
 ```
 
+> **Coverage semantics for CI:**
+> - Global totals (`combined.json` and `cobertura.xml`) are computed by deduplicating canonical source files from `xccov view --archive --json` (unioning executable lines and summing hit counts across runtimes).
+> - Target entries in `combined.json` group file-level coverage by target membership; when a file belongs to multiple targets, do not sum target counts to derive the global total.
+> - Partial coverage reports (`coverage.isPartial == true`, or non-zero exit code such as `7` on coverage collection errors or `8` under `--missing-runtime skip`) are diagnostic artifacts and should not be treated as a full CI coverage gate.
+
 ## Exit Codes
 
 Deterministic precedence: `130 > 2 > 6 > 3 > 4 > 5 > 7 > 1 > 8 > 0`

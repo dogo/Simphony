@@ -24,7 +24,8 @@ public enum XcodebuildCommandBuilder {
         configuration: String,
         derivedDataPath: String,
         destinationUDID: String,
-        enableCodeCoverage: Bool = false
+        enableCodeCoverage: Bool = false,
+        clonedSourcePackagesDirPath: String? = nil
     ) -> [String] {
         var args = ["build-for-testing"]
             + containerArguments(for: container)
@@ -34,6 +35,9 @@ public enum XcodebuildCommandBuilder {
                 "-derivedDataPath", derivedDataPath,
                 "-destination", "id=\(destinationUDID)",
             ]
+        if let clonedSourcePackagesDirPath {
+            args.append(contentsOf: ["-clonedSourcePackagesDirPath", clonedSourcePackagesDirPath])
+        }
         if enableCodeCoverage {
             args.append(contentsOf: ["-enableCodeCoverage", "YES"])
         }

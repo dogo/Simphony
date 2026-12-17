@@ -43,10 +43,19 @@ public struct ConsoleReportFormatter: Sendable {
                     lines.append("  \(runtime.runtimeName) (\(runtime.runtimeVersion)): unavailable")
                 }
             }
-            let combinedPct = String(format: "%.2f%%", coverage.lineCoverage * 100)
-            lines.append("  Combined: \(combinedPct) (\(coverage.coveredLines)/\(coverage.executableLines) lines)")
-            if coverage.isPartial, !coverage.missingRuntimes.isEmpty {
-                lines.append("  ! Partial coverage — missing: \(coverage.missingRuntimes.joined(separator: ", "))")
+            if coverage.executableLines > 0 {
+                let combinedPct = String(format: "%.2f%%", coverage.lineCoverage * 100)
+                lines.append("  Combined: \(combinedPct) (\(coverage.coveredLines)/\(coverage.executableLines) lines)")
+            } else {
+                lines.append("  Combined: unavailable")
+            }
+            if coverage.isPartial {
+                if !coverage.missingRuntimes.isEmpty {
+                    lines.append("  ! Partial coverage — missing: \(coverage.missingRuntimes.joined(separator: ", "))")
+                }
+                if !coverage.incompleteRuntimes.isEmpty {
+                    lines.append("  ! Partial coverage — incomplete: \(coverage.incompleteRuntimes.joined(separator: ", "))")
+                }
             }
         }
 
