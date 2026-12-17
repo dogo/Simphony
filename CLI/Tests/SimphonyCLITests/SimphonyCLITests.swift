@@ -119,20 +119,21 @@ struct SimphonyCLITests {
         #expect(output.stdoutString.contains("[FAIL] Configuration"))
     }
 
-    @Test("Dry-run shell-quotes paths with spaces and displays enumeration and per-destination rebuilds")
+    @Test("Dry-run shell-quotes paths with spaces and displays showdestinations, build, enumerate, and test commands")
     func dryRunShellEscapesAndShowsAllSteps() async throws {
         let binary = try Self.findSimphonyBinary()
         let projectPath = Self.repoRoot
             .appendingPathComponent("Fixtures/XcodeProject/PoC1Fixture.xcodeproj")
             .path
 
+        // Select the unconstrained fixture test so this CLI integration test works on any installed iOS runtime (local or CI).
         let output = try await SystemProcessRunner().run(
             executable: binary.path,
             arguments: [
                 "test",
                 "--project", projectPath,
                 "--scheme", "PoC1FixtureTests",
-                "--only-testing", "PoC1FixtureExtraTests",
+                "--only-testing", "PoC1FixtureTests/TopLevelRuntimeTests/unconstrainedRunsEverywhere()",
                 "--output", "/tmp/simphony path with spaces",
                 "--no-reuse-build",
                 "--dry-run",
@@ -142,8 +143,9 @@ struct SimphonyCLITests {
         #expect(output.exitCode == 0)
         let stdout = output.stdoutString
         #expect(stdout.contains("-showdestinations"))
-        #expect(stdout.contains("-enumerate-tests"))
-        #expect(stdout.contains("'/tmp/simphony path with spaces/tmp/DerivedData'"))
         #expect(stdout.contains("build-for-testing"))
+        #expect(stdout.contains("-enumerate-tests"))
+        #expect(stdout.contains("test-without-building"))
+        #expect(stdout.contains("'/tmp/simphony path with spaces/tmp/DerivedData'"))
     }
 }
