@@ -12,7 +12,7 @@ Simphony brings declarative, Robolectric-style runtime selection to Swift Testin
 - **Recursive inheritance & `AND` composition:** Versions inside one trait act as `OR`; nested suites and child tests compose as `AND`.
 - **Single build reuse & bounded parallelism:** Runs `xcodebuild build-for-testing` once, enumerates authoritative test identifiers via `-enumerate-tests`, and runs `test-without-building` across simulators in parallel with isolated mutable artifacts.
 - **Project support:** Works with `.xcodeproj`, `.xcworkspace`, CocoaPods workspaces, and generated Tuist workspaces (including Xcode 16 synchronized filesystem groups and `.xctestplan` files).
-- **Consolidated reports:** Produces `plan.json`, `report.json`, `junit.xml` (encoding runtime in test identity), console summaries, per-runtime logs, and preserves original `.xcresult` bundles.
+- **Consolidated reports & combined coverage:** Produces `plan.json`, `report.json`, `junit.xml` (encoding runtime in test identity), console summaries, per-runtime logs, a unified `xcresults/combined.xcresult` bundle, and—with `--coverage`—combined line-level code coverage (`coverage/combined.json`, `coverage/cobertura.xml`, and per-runtime JSON reports) with partial-coverage detection.
 
 ## Requirements
 
@@ -126,7 +126,9 @@ simphony test \
   --default-runtime 26.0 \
   --parallel 2 \
   --output .simphony/results \
-  --report json,junit
+  --report json,junit \
+  --coverage \
+  --coverage-format json,cobertura
 ```
 
 ## Configuration (`simphony.yml`)
@@ -154,6 +156,11 @@ execution:
 report:
   formats: [json, junit]
   output: .simphony/results
+coverage:
+  enabled: true
+  formats:
+    - json
+    - cobertura
 ```
 
 ## Output Artifacts
@@ -168,9 +175,16 @@ report:
 │   ├── enumerate.log
 │   ├── ios-18.5.log
 │   └── ios-26.2.log
-└── xcresults/
-    ├── ios-18.5.xcresult
-    └── ios-26.2.xcresult
+├── xcresults/
+│   ├── ios-18.5.xcresult
+│   ├── ios-26.2.xcresult
+│   └── combined.xcresult
+└── coverage/                 # when --coverage or coverage.enabled is true
+    ├── combined.json
+    ├── cobertura.xml
+    └── runtimes/
+        ├── ios-18.5.json
+        └── ios-26.2.json
 ```
 
 ## Exit Codes

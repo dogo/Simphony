@@ -126,6 +126,8 @@ public struct SimphonyReport: Sendable, Hashable, Codable {
     public let runtimes: [RuntimeSummary]
     public let tests: [TestExecutionRecord]
     public let missingRequirements: [MissingRuntimeRequirement]
+    public let combinedXCResultPath: String?
+    public let coverage: CoverageSummary?
     public let warnings: [String]
     public let errors: [String]
 
@@ -139,6 +141,8 @@ public struct SimphonyReport: Sendable, Hashable, Codable {
         runtimes: [RuntimeSummary],
         tests: [TestExecutionRecord],
         missingRequirements: [MissingRuntimeRequirement],
+        combinedXCResultPath: String? = nil,
+        coverage: CoverageSummary? = nil,
         warnings: [String] = [],
         errors: [String]
     ) {
@@ -151,6 +155,8 @@ public struct SimphonyReport: Sendable, Hashable, Codable {
         self.runtimes = runtimes
         self.tests = tests
         self.missingRequirements = missingRequirements
+        self.combinedXCResultPath = combinedXCResultPath
+        self.coverage = coverage
         self.warnings = warnings
         self.errors = errors
 

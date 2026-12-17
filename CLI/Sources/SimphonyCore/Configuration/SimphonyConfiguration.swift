@@ -17,6 +17,24 @@ public enum ReportFormat: String, Sendable, Hashable, Codable, CaseIterable {
     case junit
 }
 
+public enum CoverageFormat: String, Sendable, Hashable, Codable, CaseIterable {
+    case json
+    case cobertura
+}
+
+public struct CoverageConfiguration: Sendable, Hashable, Codable {
+    public let enabled: Bool
+    public let formats: [CoverageFormat]
+
+    public init(
+        enabled: Bool = false,
+        formats: [CoverageFormat] = [.json, .cobertura]
+    ) {
+        self.enabled = enabled
+        self.formats = formats
+    }
+}
+
 public enum ConfigurationError: Error, Sendable, Equatable, CustomStringConvertible {
     case unsupportedConfigVersion(Int)
     case invalidYAML(String)
@@ -28,6 +46,7 @@ public enum ConfigurationError: Error, Sendable, Equatable, CustomStringConverti
     case invalidMissingRuntimePolicy(String)
     case invalidSelectionPolicy(String)
     case invalidReportFormat(String)
+    case invalidCoverageFormat(String)
     case emptySelectionAfterFilters
 
     public var description: String {
@@ -52,6 +71,8 @@ public enum ConfigurationError: Error, Sendable, Equatable, CustomStringConverti
             "Invalid runtime selection policy '\(raw)'. Only 'latest-patch' is supported in v0.1."
         case let .invalidReportFormat(raw):
             "Invalid report format '\(raw)'. Expected 'console', 'json', or 'junit'."
+        case let .invalidCoverageFormat(raw):
+            "Invalid coverage format '\(raw)'. Expected 'json' or 'cobertura'."
         case .emptySelectionAfterFilters:
             "No tests remain after applying runtime and test filters."
         }
@@ -69,6 +90,8 @@ public struct CLIConfigurationOverrides: Sendable, Hashable {
     public var parallelism: Int?
     public var outputDirectory: String?
     public var reportFormats: [String]?
+    public var coverageEnabled: Bool
+    public var coverageFormats: [String]?
     public var onlyTesting: [String]
     public var skipTesting: [String]
     public var missingRuntime: String?
@@ -87,6 +110,8 @@ public struct CLIConfigurationOverrides: Sendable, Hashable {
         parallelism: Int? = nil,
         outputDirectory: String? = nil,
         reportFormats: [String]? = nil,
+        coverageEnabled: Bool = false,
+        coverageFormats: [String]? = nil,
         onlyTesting: [String] = [],
         skipTesting: [String] = [],
         missingRuntime: String? = nil,
@@ -104,6 +129,8 @@ public struct CLIConfigurationOverrides: Sendable, Hashable {
         self.parallelism = parallelism
         self.outputDirectory = outputDirectory
         self.reportFormats = reportFormats
+        self.coverageEnabled = coverageEnabled
+        self.coverageFormats = coverageFormats
         self.onlyTesting = onlyTesting
         self.skipTesting = skipTesting
         self.missingRuntime = missingRuntime
@@ -126,6 +153,7 @@ public struct SimphonyConfiguration: Sendable, Hashable {
     public let parallelism: Int
     public let reuseBuild: Bool
     public let reportFormats: [ReportFormat]
+    public let coverage: CoverageConfiguration
     public let outputDirectory: String
     public let outputDirectoryExplicitlyConfigured: Bool
     public let onlyTesting: [String]
@@ -146,6 +174,7 @@ public struct SimphonyConfiguration: Sendable, Hashable {
         parallelism: Int = 1,
         reuseBuild: Bool = true,
         reportFormats: [ReportFormat] = [.console, .json, .junit],
+        coverage: CoverageConfiguration = CoverageConfiguration(),
         outputDirectory: String = ".simphony/results",
         outputDirectoryExplicitlyConfigured: Bool = false,
         onlyTesting: [String] = [],
@@ -165,6 +194,7 @@ public struct SimphonyConfiguration: Sendable, Hashable {
         self.parallelism = parallelism
         self.reuseBuild = reuseBuild
         self.reportFormats = reportFormats
+        self.coverage = coverage
         self.outputDirectory = outputDirectory
         self.outputDirectoryExplicitlyConfigured = outputDirectoryExplicitlyConfigured
         self.onlyTesting = onlyTesting
@@ -205,12 +235,29 @@ public struct ConfigurationLoader: Sendable {
             let output: String?
         }
 
+        struct CoverageSection: Decodable {
+            let enabled: Bool
+            let formats: [String]?
+
+            private enum CodingKeys: String, CodingKey {
+                case enabled
+                case formats
+            }
+
+            init(from decoder: Decoder) throws {
+                let container = try decoder.container(keyedBy: CodingKeys.self)
+                enabled = try container.decodeIfPresent(Bool.self, forKey: .enabled) ?? false
+                formats = try container.decodeIfPresent([String].self, forKey: .formats)
+            }
+        }
+
         let version: Int?
         let project: ProjectSection?
         let runtime: RuntimeSection?
         let simulator: SimulatorSection?
         let execution: ExecutionSection?
         let report: ReportSection?
+        let coverage: CoverageSection?
     }
 
     public func load(
@@ -318,6 +365,19 @@ public struct ConfigurationLoader: Sendable {
             }
         }
 
+        let coverageEnabled = overrides.coverageEnabled || (yamlDoc?.coverage?.enabled ?? false)
+        let rawCoverageFormats = overrides.coverageFormats ?? yamlDoc?.coverage?.formats ?? ["json", "cobertura"]
+        var coverageFormats: [CoverageFormat] = []
+        for raw in rawCoverageFormats {
+            guard let format = CoverageFormat(rawValue: raw.lowercased()) else {
+                throw ConfigurationError.invalidCoverageFormat(raw)
+            }
+            if !coverageFormats.contains(format) {
+                coverageFormats.append(format)
+            }
+        }
+        let coverage = CoverageConfiguration(enabled: coverageEnabled, formats: coverageFormats)
+
         let outputDirectory = overrides.outputDirectory ?? yamlDoc?.report?.output ?? ".simphony/results"
         let outputDirectoryExplicitlyConfigured = overrides.outputDirectory != nil || yamlDoc?.report?.output != nil
 
@@ -334,6 +394,7 @@ public struct ConfigurationLoader: Sendable {
             parallelism: parallelism,
             reuseBuild: reuseBuild,
             reportFormats: formats,
+            coverage: coverage,
             outputDirectory: outputDirectory,
             outputDirectoryExplicitlyConfigured: outputDirectoryExplicitlyConfigured,
             onlyTesting: overrides.onlyTesting,

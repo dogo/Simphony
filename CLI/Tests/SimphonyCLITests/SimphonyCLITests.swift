@@ -183,4 +183,45 @@ struct SimphonyCLITests {
         let contentAfter = try String(contentsOf: sentinelPlan, encoding: .utf8)
         #expect(contentAfter == "{\"sentinel\":true}\n")
     }
+
+    @Test("Dry-run with --coverage displays -enableCodeCoverage YES on build and test commands")
+    func dryRunWithCoverageDisplaysFlag() async throws {
+        let binary = try Self.findSimphonyBinary()
+        let projectPath = Self.repoRoot
+            .appendingPathComponent("Fixtures/XcodeProject/PoC1Fixture.xcodeproj")
+            .path
+
+        let output = try await SystemProcessRunner().run(
+            executable: binary.path,
+            arguments: [
+                "test",
+                "--project", projectPath,
+                "--scheme", "PoC1FixtureTests",
+                "--only-testing", "PoC1FixtureTests/TopLevelRuntimeTests/unconstrainedRunsEverywhere()",
+                "--coverage",
+                "--dry-run",
+            ]
+        )
+
+        #expect(output.exitCode == 0)
+        let stdout = output.stdoutString
+        #expect(stdout.contains("-enableCodeCoverage YES"))
+    }
+
+    @Test("Exits with code 2 when --coverage-format is invalid")
+    func invalidCoverageFormatExits2() async throws {
+        let binary = try Self.findSimphonyBinary()
+        let output = try await SystemProcessRunner().run(
+            executable: binary.path,
+            arguments: [
+                "test",
+                "--project", "App.xcodeproj",
+                "--scheme", "AppTests",
+                "--coverage",
+                "--coverage-format", "lcov",
+            ]
+        )
+        #expect(output.exitCode == SimphonyExitCode.invalidConfiguration.rawValue)
+        #expect(output.stderrString.contains("Invalid coverage format"))
+    }
 }

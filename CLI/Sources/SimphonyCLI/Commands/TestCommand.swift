@@ -12,16 +12,31 @@ struct TestCommand: AsyncParsableCommand {
 
     @OptionGroup var options: SharedExecutionOptions
 
+    @Flag(
+        name: .long,
+        help: "Collect and merge code coverage across all executed runtimes."
+    )
+    var coverage = false
+
+    @Option(
+        name: .long,
+        help: "Coverage report formats (comma-separated: json,cobertura)."
+    )
+    var coverageFormat: [String] = []
+
     func run() async throws {
         do {
             let config = try ConfigurationLoader().load(
                 yamlFilePath: options.config,
-                overrides: options.makeOverrides()
+                overrides: options.makeOverrides(
+                    coverageEnabled: coverage,
+                    coverageFormats: coverageFormat.isEmpty ? nil : coverageFormat
+                )
             )
 
             if config.verbose {
                 CLIErrorPrinter.writeStderr(
-                    "[simphony] Scheme: \(config.scheme) (\(config.buildConfiguration)), output: \(config.outputDirectory), parallelism: \(config.parallelism), reuseBuild: \(config.reuseBuild)"
+                    "[simphony] Scheme: \(config.scheme) (\(config.buildConfiguration)), output: \(config.outputDirectory), parallelism: \(config.parallelism), reuseBuild: \(config.reuseBuild), coverage: \(config.coverage.enabled)"
                 )
             }
 
@@ -95,7 +110,8 @@ struct TestCommand: AsyncParsableCommand {
                 scheme: config.scheme,
                 configuration: config.buildConfiguration,
                 derivedDataPath: sharedDD,
-                destinationUDID: primaryUDID
+                destinationUDID: primaryUDID,
+                enableCodeCoverage: config.coverage.enabled
             )
             print("  " + ShellQuoter.formatCommand("xcodebuild", arguments: buildArgs))
 
@@ -110,6 +126,7 @@ struct TestCommand: AsyncParsableCommand {
             print("  " + ShellQuoter.formatCommand("xcodebuild", arguments: enumArgs))
         }
 
+        var plannedXCResultPaths: [String] = []
         for group in plan.groups {
             let slug = XcodebuildCommandBuilder.runtimeSlug(for: group.runtimeVersion)
             let groupDD: String
@@ -120,7 +137,8 @@ struct TestCommand: AsyncParsableCommand {
                     scheme: config.scheme,
                     configuration: config.buildConfiguration,
                     derivedDataPath: groupDD,
-                    destinationUDID: group.deviceUDID
+                    destinationUDID: group.deviceUDID,
+                    enableCodeCoverage: config.coverage.enabled
                 )
                 print("  " + ShellQuoter.formatCommand("xcodebuild", arguments: rebuildArgs))
                 let reEnumArgs = XcodebuildCommandBuilder.enumerateTestsArguments(
@@ -138,6 +156,9 @@ struct TestCommand: AsyncParsableCommand {
                 groupDD = sharedDD
             }
 
+            let xcresultPath = "\(config.outputDirectory)/xcresults/\(slug).xcresult"
+            plannedXCResultPaths.append(xcresultPath)
+
             let args = XcodebuildCommandBuilder.testWithoutBuildingArguments(
                 container: config.container,
                 scheme: config.scheme,
@@ -145,9 +166,18 @@ struct TestCommand: AsyncParsableCommand {
                 derivedDataPath: groupDD,
                 destinationUDID: group.deviceUDID,
                 onlyTestingResponseFile: "\(config.outputDirectory)/tmp/only-\(slug).txt",
-                resultBundlePath: "\(config.outputDirectory)/xcresults/\(slug).xcresult"
+                resultBundlePath: xcresultPath,
+                enableCodeCoverage: config.coverage.enabled
             )
             print("  " + ShellQuoter.formatCommand("xcodebuild", arguments: args) + " # \(group.testIdentifiers.count) test(s)")
+        }
+
+        if plannedXCResultPaths.count >= 2 {
+            let mergeArgs = XcodebuildCommandBuilder.xcresultMergeArguments(
+                inputPaths: plannedXCResultPaths,
+                outputPath: "\(config.outputDirectory)/xcresults/combined.xcresult"
+            )
+            print("  " + ShellQuoter.formatCommand("xcrun", arguments: mergeArgs))
         }
 
         let exitCode = plan.plannedExitCode

@@ -23,9 +23,10 @@ public enum XcodebuildCommandBuilder {
         scheme: String,
         configuration: String,
         derivedDataPath: String,
-        destinationUDID: String
+        destinationUDID: String,
+        enableCodeCoverage: Bool = false
     ) -> [String] {
-        ["build-for-testing"]
+        var args = ["build-for-testing"]
             + containerArguments(for: container)
             + [
                 "-scheme", scheme,
@@ -33,6 +34,10 @@ public enum XcodebuildCommandBuilder {
                 "-derivedDataPath", derivedDataPath,
                 "-destination", "id=\(destinationUDID)",
             ]
+        if enableCodeCoverage {
+            args.append(contentsOf: ["-enableCodeCoverage", "YES"])
+        }
+        return args
     }
 
     public static func enumerateTestsArguments(
@@ -66,9 +71,10 @@ public enum XcodebuildCommandBuilder {
         derivedDataPath: String,
         destinationUDID: String,
         onlyTestingResponseFile: String,
-        resultBundlePath: String
+        resultBundlePath: String,
+        enableCodeCoverage: Bool = false
     ) -> [String] {
-        ["test-without-building"]
+        var args = ["test-without-building"]
             + containerArguments(for: container)
             + [
                 "-scheme", scheme,
@@ -78,5 +84,34 @@ public enum XcodebuildCommandBuilder {
                 "-only-testing", "@\(onlyTestingResponseFile)",
                 "-resultBundlePath", resultBundlePath,
             ]
+        if enableCodeCoverage {
+            args.append(contentsOf: ["-enableCodeCoverage", "YES"])
+        }
+        return args
+    }
+
+    public static func xcresultMergeArguments(
+        inputPaths: [String],
+        outputPath: String
+    ) -> [String] {
+        ["xcresulttool", "merge"] + inputPaths + ["--output-path", outputPath]
+    }
+
+    public static func xcresultContentAvailabilityArguments(
+        xcresultPath: String
+    ) -> [String] {
+        ["xcresulttool", "get", "content-availability", "--path", xcresultPath]
+    }
+
+    public static func xccovArchiveJSONArguments(
+        xcresultPath: String
+    ) -> [String] {
+        ["xccov", "view", "--archive", "--json", xcresultPath]
+    }
+
+    public static func xccovReportJSONArguments(
+        xcresultPath: String
+    ) -> [String] {
+        ["xccov", "view", "--report", "--json", xcresultPath]
     }
 }

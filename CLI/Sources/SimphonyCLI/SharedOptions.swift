@@ -54,7 +54,10 @@ struct SharedExecutionOptions: ParsableArguments {
     @Flag(name: .long, help: "Rebuild test products per simulator destination instead of reusing a single build.")
     var noReuseBuild = false
 
-    func makeOverrides() -> CLIConfigurationOverrides {
+    func makeOverrides(
+        coverageEnabled: Bool = false,
+        coverageFormats: [String]? = nil
+    ) -> CLIConfigurationOverrides {
         let splitRuntimes = runtime
             .flatMap { $0.split(separator: ",").map { String($0).trimmingCharacters(in: .whitespaces) } }
             .filter { !$0.isEmpty }
@@ -64,6 +67,14 @@ struct SharedExecutionOptions: ParsableArguments {
             : report
             .flatMap { $0.split(separator: ",").map { String($0).trimmingCharacters(in: .whitespaces) } }
             .filter { !$0.isEmpty }
+
+        let splitCoverageFormats: [String]? = if let coverageFormats, !coverageFormats.isEmpty {
+            coverageFormats
+                .flatMap { $0.split(separator: ",").map { String($0).trimmingCharacters(in: .whitespaces) } }
+                .filter { !$0.isEmpty }
+        } else {
+            nil
+        }
 
         return CLIConfigurationOverrides(
             projectPath: project,
@@ -76,6 +87,8 @@ struct SharedExecutionOptions: ParsableArguments {
             parallelism: parallel,
             outputDirectory: output,
             reportFormats: splitReports,
+            coverageEnabled: coverageEnabled,
+            coverageFormats: splitCoverageFormats,
             onlyTesting: onlyTesting,
             skipTesting: skipTesting,
             missingRuntime: missingRuntime,

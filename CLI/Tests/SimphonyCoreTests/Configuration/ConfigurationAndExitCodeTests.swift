@@ -120,4 +120,61 @@ struct ConfigurationAndExitCodeTests {
         #expect(SimphonyExitCode.resolve([.discoveryFailure, .invalidConfiguration]) == .invalidConfiguration)
         #expect(SimphonyExitCode.resolve([.invalidConfiguration, .interrupted]) == .interrupted)
     }
+
+    @Test("Resolves coverage configuration with CLI > YAML > defaults precedence and validates formats")
+    func coverageConfigurationResolution() throws {
+        let defaultConfig = try loader.resolve(
+            yamlString: nil,
+            overrides: CLIConfigurationOverrides(projectPath: "A.xcodeproj", scheme: "Tests")
+        )
+        #expect(defaultConfig.coverage.enabled == false)
+        #expect(defaultConfig.coverage.formats == [.json, .cobertura])
+
+        let yaml = """
+        version: 1
+        project:
+          project: A.xcodeproj
+          scheme: Tests
+        coverage:
+          enabled: true
+          formats:
+            - cobertura
+        """
+
+        let fromYAML = try loader.resolve(yamlString: yaml)
+        #expect(fromYAML.coverage.enabled == true)
+        #expect(fromYAML.coverage.formats == [.cobertura])
+
+        let yamlWithFormats = try loader.resolve(
+            yamlString: yaml,
+            overrides: CLIConfigurationOverrides(
+                coverageFormats: ["json", "COBERTURA", "json"]
+            )
+        )
+        #expect(yamlWithFormats.coverage.enabled == true)
+        #expect(yamlWithFormats.coverage.formats == [.json, .cobertura])
+
+        let cliEnabled = try loader.resolve(
+            yamlString: nil,
+            overrides: CLIConfigurationOverrides(
+                projectPath: "A.xcodeproj",
+                scheme: "Tests",
+                coverageEnabled: true
+            )
+        )
+        #expect(cliEnabled.coverage.enabled == true)
+        #expect(cliEnabled.coverage.formats == [.json, .cobertura])
+
+        #expect(throws: ConfigurationError.invalidCoverageFormat("lcov")) {
+            try loader.resolve(
+                yamlString: nil,
+                overrides: CLIConfigurationOverrides(
+                    projectPath: "A.xcodeproj",
+                    scheme: "Tests",
+                    coverageEnabled: true,
+                    coverageFormats: ["lcov"]
+                )
+            )
+        }
+    }
 }
