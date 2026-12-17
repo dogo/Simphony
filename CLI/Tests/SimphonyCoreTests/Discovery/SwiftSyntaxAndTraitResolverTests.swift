@@ -638,4 +638,54 @@ struct SwiftSyntaxAndTraitResolverTests {
             "AppTests/CallableAndRefSuite/variadicTrailingClosureRejected()",
         ])
     }
+
+    @Test("Preserves runtime detection for unbound instance-method calls")
+    func detectsUnboundInstanceMethodCalls() {
+        let source = """
+        import Simphony
+        import Testing
+
+        struct Gates {
+            func supported() -> ConditionTrait {
+                .runtime(.iOS(17))
+            }
+
+            func labeled(version: Int) -> ConditionTrait {
+                .runtime(.iOS(17))
+            }
+
+            static func standard() -> ConditionTrait {
+                .enabled(if: true)
+            }
+
+            static func standard(_ version: Int) -> ConditionTrait {
+                .runtime(.iOS(17))
+            }
+        }
+
+        func partialBoundHelper() -> ConditionTrait {
+            let bound = Gates.labeled(Gates())
+            return bound(17)
+        }
+
+        struct UnboundMethodSuite {
+            @Test(Gates.supported(Gates())())
+            func unboundZeroArgInstanceMethodRejected() {}
+
+            @Test(partialBoundHelper())
+            func partiallyAppliedInstanceMethodRejected() {}
+
+            @Test(Gates.standard())
+            func staticZeroArgOverloadNoFalsePositive() {}
+        }
+        """
+
+        let scan = scanner.scan(source: source, filePath: "/Tests/UnboundMethodSuite.swift", targetName: "AppTests")
+        let errors = scan.diagnostics.filter { $0.code == .indirectRuntimeTrait }
+        #expect(errors.count == 2)
+        #expect(Set(errors.compactMap(\.scopeIdentifier)) == [
+            "AppTests/UnboundMethodSuite/unboundZeroArgInstanceMethodRejected()",
+            "AppTests/UnboundMethodSuite/partiallyAppliedInstanceMethodRejected()",
+        ])
+    }
 }

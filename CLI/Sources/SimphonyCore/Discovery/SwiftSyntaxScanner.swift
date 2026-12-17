@@ -264,8 +264,11 @@ public struct SwiftSyntaxScanner: Sendable {
     ) -> TraitSymbolID? {
         if let callArguments {
             let matchingFunctions = candidates.filter { candidate in
-                if case let .function(params) = candidate.kind {
+                if case let .function(params, isInstanceMethod) = candidate.kind {
+                    // Instance methods can also be curried through their type with a single
+                    // unlabeled receiver argument (e.g. `Gates.supported(Gates())()`).
                     return matchesFunctionCall(parameters: params, arguments: callArguments)
+                        || (isInstanceMethod && callArguments == [.labeled("_")])
                 }
                 return false
             }
@@ -361,7 +364,7 @@ private struct FunctionParameterDescriptor: Hashable, Sendable {
 
 private enum TraitSymbolKind: Hashable, Sendable {
     case value
-    case function([FunctionParameterDescriptor])
+    case function(parameters: [FunctionParameterDescriptor], isInstanceMethod: Bool)
 }
 
 private struct TraitSymbolID: Hashable, Sendable {
@@ -380,7 +383,7 @@ private struct TraitSymbolID: Hashable, Sendable {
         switch kind {
         case .value:
             return base
-        case let .function(params):
+        case let .function(params, _):
             if params.isEmpty {
                 return "\(base)()"
             }
@@ -831,12 +834,16 @@ private final class TestSyntaxVisitor: SyntaxVisitor {
                     enclosingTypePath: typePathStack,
                     initialLocalBindings: parameterNames
                 )
+                let isTypeMethod = node.modifiers.contains { modifier in
+                    modifier.name.tokenKind == .keyword(.static) || modifier.name.tokenKind == .keyword(.class)
+                }
+                let isInstanceMethod = !typePathStack.isEmpty && !isTypeMethod
                 declarations.append(
                     ScannedDeclaration(
                         id: TraitSymbolID(
                             ownerPath: typePathStack,
                             name: normalizeIdentifier(node.name.text),
-                            kind: .function(parameterDescriptors)
+                            kind: .function(parameters: parameterDescriptors, isInstanceMethod: isInstanceMethod)
                         ),
                         hasDirectRuntimeCall: hasRuntimeCall,
                         dependencies: deps
