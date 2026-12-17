@@ -114,4 +114,37 @@ struct XcodeInventoryAndCorrelationTests {
         #expect(provisional.hasErrors)
         #expect(provisional.diagnostics.contains { $0.code == .ambiguousTestIdentifier && $0.severity == .error })
     }
+
+    @Test("Treats non-Swift-Testing (XCTest) inventory entries as warnings instead of blocking errors")
+    func ignoresXCTestInventoryEntriesWithWarning() {
+        let source = """
+        import Simphony
+        import Testing
+
+        struct SwiftSuite {
+            @Test(.runtime(.iOS(27)))
+            func swiftTest() {}
+        }
+        """
+
+        let scan = scanner.scan(source: source, filePath: "/Tests/SwiftSuite.swift", targetName: "AppTests")
+        let staticResult = resolver.resolve(from: scan)
+
+        let inventory = XcodeTestInventory(
+            testPlans: ["AppTests"],
+            enabledIdentifiers: [
+                "AppTests/FBSnapshotTestCase",
+                "AppTests/LegacyXCTest/testLegacyBehavior",
+                "AppTests/SwiftSuite/swiftTest()",
+            ]
+        )
+
+        let validated = correlator.correlate(staticResult: staticResult, inventory: inventory)
+        #expect(validated.validationMode == .validated)
+        #expect(!validated.hasErrors)
+        #expect(validated.tests.map(\.identifier) == ["AppTests/SwiftSuite/swiftTest()"])
+
+        let warnings = validated.diagnostics.filter { $0.severity == .warning }
+        #expect(warnings.count == 2)
+    }
 }

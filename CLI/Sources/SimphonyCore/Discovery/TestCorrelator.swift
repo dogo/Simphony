@@ -95,13 +95,23 @@ public struct TestCorrelator: Sendable {
                     )
                 )
             case 0:
-                diagnostics.append(
-                    DiscoveryDiagnostic(
-                        severity: .error,
-                        code: .uncorrelatedInventoryTest,
-                        message: "Xcode enumerated test '\(identifier)', but no matching Swift Testing declaration was discovered statically."
+                if isSwiftTestingIdentifier(identifier) {
+                    diagnostics.append(
+                        DiscoveryDiagnostic(
+                            severity: .error,
+                            code: .uncorrelatedInventoryTest,
+                            message: "Xcode enumerated test '\(identifier)', but no matching Swift Testing declaration was discovered statically."
+                        )
                     )
-                )
+                } else {
+                    diagnostics.append(
+                        DiscoveryDiagnostic(
+                            severity: .warning,
+                            code: .uncorrelatedInventoryTest,
+                            message: "Skipping non-Swift-Testing inventory entry '\(identifier)' (XCTest is not managed by Simphony in v0.1)."
+                        )
+                    )
+                }
             default:
                 let locations = matches.map(\.location.description).joined(separator: ", ")
                 diagnostics.append(
@@ -177,5 +187,12 @@ public struct TestCorrelator: Sendable {
             tests: discoveredTests,
             diagnostics: diagnostics
         )
+    }
+
+    private func isSwiftTestingIdentifier(_ identifier: String) -> Bool {
+        guard let lastComponent = identifier.split(separator: "/").last else {
+            return false
+        }
+        return lastComponent.hasSuffix(")") && lastComponent.contains("(")
     }
 }
