@@ -2,6 +2,14 @@
 
 All notable changes to Simphony will be documented in this file.
 
+## [0.1.1] - 2026-12-16
+
+### Fixed
+- Treat non-Swift-Testing (`XCTest`) inventory entries (such as Objective-C base classes like `FBSnapshotTestCase` linked into Swift Testing bundles) as warnings instead of blocking errors during test correlation.
+
+### Changed
+- Upgraded GitHub Actions workflows to Node.js 24 action versions (`actions/checkout@v7`, `actions/upload-artifact@v7`, `actions/download-artifact@v8`).
+
 ## [0.1.0] - 2026-12-16
 
 ### Added
