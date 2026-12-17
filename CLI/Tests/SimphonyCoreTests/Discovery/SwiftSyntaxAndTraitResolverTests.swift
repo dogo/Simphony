@@ -589,4 +589,53 @@ struct SwiftSyntaxAndTraitResolverTests {
             "AppTests/CompoundAndEscapedSuite/escapedOwnerRejected()",
         ])
     }
+
+    @Test("Retains callable values and unapplied functions when same-named overloads coexist")
+    func retainsCallableValuesAndUnappliedFunctionsAcrossOverloads() {
+        let source = """
+        import Simphony
+        import Testing
+
+        let callableGate: (String) -> ConditionTrait = { _ in .runtime(.iOS(17)) }
+
+        func callableGate(_ version: Int) -> ConditionTrait {
+            .enabled(if: true)
+        }
+
+        let unappliedRef: ConditionTrait = .enabled(if: true)
+
+        func unappliedRef(_ version: Int) -> ConditionTrait {
+            .runtime(.iOS(17))
+        }
+
+        func invokeUnappliedRef() -> ConditionTrait {
+            let fn: (Int) -> ConditionTrait = unappliedRef
+            return fn(17)
+        }
+
+        func variadicClosures(_ checks: (() -> Bool)...) -> ConditionTrait {
+            .runtime(.iOS(17))
+        }
+
+        struct CallableAndRefSuite {
+            @Test(callableGate("release"))
+            func callableValueCoexistingWithFunctionRejected() {}
+
+            @Test(invokeUnappliedRef())
+            func unappliedFunctionCoexistingWithValueRejected() {}
+
+            @Test(variadicClosures({ true }) { false })
+            func variadicTrailingClosureRejected() {}
+        }
+        """
+
+        let scan = scanner.scan(source: source, filePath: "/Tests/CallableAndRefSuite.swift", targetName: "AppTests")
+        let errors = scan.diagnostics.filter { $0.code == .indirectRuntimeTrait }
+        #expect(errors.count == 3)
+        #expect(Set(errors.compactMap(\.scopeIdentifier)) == [
+            "AppTests/CallableAndRefSuite/callableValueCoexistingWithFunctionRejected()",
+            "AppTests/CallableAndRefSuite/unappliedFunctionCoexistingWithValueRejected()",
+            "AppTests/CallableAndRefSuite/variadicTrailingClosureRejected()",
+        ])
+    }
 }

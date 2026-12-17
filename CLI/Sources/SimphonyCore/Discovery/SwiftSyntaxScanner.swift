@@ -269,19 +269,17 @@ public struct SwiftSyntaxScanner: Sendable {
                 }
                 return false
             }
-            if !matchingFunctions.isEmpty {
-                return matchingFunctions.first { tainted.contains($0) }
+            if let taintedFunction = matchingFunctions.first(where: { tainted.contains($0) }) {
+                return taintedFunction
             }
-            // Fallback for callable stored values/closures (e.g. `let factory = { ... }; factory()`).
-            let matchingValues = candidates.filter { $0.kind == .value }
-            return matchingValues.first { tainted.contains($0) }
+            // Retain callable stored values/closures (e.g. `let supported: (String) -> ...`)
+            // because syntactic label/arity matching alone cannot rule out a callable value
+            // coexisting with a same-named function of different parameter types.
+            return candidates.first { $0.kind == .value && tainted.contains($0) }
         }
 
-        // Uncalled reference: prefer value bindings (properties/constants); fall back to unapplied functions.
-        let values = candidates.filter { $0.kind == .value }
-        if !values.isEmpty {
-            return values.first { tainted.contains($0) }
-        }
+        // Uncalled reference: without type resolution, a bare identifier can refer either to
+        // a value binding or to an unapplied function reference (e.g. `let fn: (Int) -> ... = supported`).
         return candidates.first { tainted.contains($0) }
     }
 
@@ -317,7 +315,8 @@ public struct SwiftSyntaxScanner: Sendable {
                         if match(paramIndex: paramIndex + 1, argIndex: nextArg) {
                             return true
                         }
-                        if nextArg < arguments.count, arguments[nextArg] == .labeled("_") {
+                        if nextArg < arguments.count,
+                           arguments[nextArg] == .labeled("_") || arguments[nextArg] == .trailingClosure {
                             nextArg += 1
                         } else {
                             break
