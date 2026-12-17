@@ -345,4 +345,104 @@ struct SwiftSyntaxAndTraitResolverTests {
         #expect(errors.count == 1)
         #expect(errors.first?.scopeIdentifier == "AppTests/LocalBindingSuite/forwardingShadowStillRejected()")
     }
+
+    @Test("Distinguishes overloaded helper functions by arity, labels, and default parameters")
+    func distinguishesOverloadedHelperFunctions() {
+        let source = """
+        import Simphony
+        import Testing
+
+        func supported(_ version: Int) -> ConditionTrait {
+            .runtime(.iOS(17))
+        }
+
+        func supported() -> ConditionTrait {
+            .enabled(if: true)
+        }
+
+        func gate(ios: Int) -> ConditionTrait {
+            .runtime(.iOS(17))
+        }
+
+        func gate(flag: Bool) -> ConditionTrait {
+            .enabled(if: flag)
+        }
+
+        func defaulted(flag: Bool = true) -> ConditionTrait {
+            .runtime(.iOS(17))
+        }
+
+        struct OverloadSuite {
+            @Test(supported())
+            func zeroArgStandardNoFalsePositive() {}
+
+            @Test(supported(17))
+            func oneArgRuntimeRejected() {}
+
+            @Test(gate(flag: true))
+            func labeledStandardNoFalsePositive() {}
+
+            @Test(gate(ios: 17))
+            func labeledRuntimeRejected() {}
+
+            @Test(defaulted())
+            func defaultParamRuntimeRejected() {}
+        }
+        """
+
+        let scan = scanner.scan(source: source, filePath: "/Tests/OverloadSuite.swift", targetName: "AppTests")
+        let errors = scan.diagnostics.filter { $0.code == .indirectRuntimeTrait }
+        #expect(errors.count == 3)
+        #expect(Set(errors.compactMap(\.scopeIdentifier)) == [
+            "AppTests/OverloadSuite/oneArgRuntimeRejected()",
+            "AppTests/OverloadSuite/labeledRuntimeRejected()",
+            "AppTests/OverloadSuite/defaultParamRuntimeRejected()",
+        ])
+    }
+
+    @Test("Exercises parameter shadowing directly, closure parameter shadowing, and nested block scope exit")
+    func exercisesParameterClosureAndNestedBlockScoping() {
+        let source = """
+        import Simphony
+        import Testing
+
+        let supported: ConditionTrait = .runtime(.iOS(17))
+        let standard: ConditionTrait = .enabled(if: true)
+
+        func directParamShadow(supported: ConditionTrait) -> ConditionTrait {
+            supported
+        }
+
+        func closureParamShadow() -> ConditionTrait {
+            let transform: (ConditionTrait) -> ConditionTrait = { supported in
+                supported
+            }
+            return transform(standard)
+        }
+
+        func nestedBlockExitedShadow() -> ConditionTrait {
+            if true {
+                let supported: ConditionTrait = .enabled(if: true)
+                _ = supported
+            }
+            return supported
+        }
+
+        struct DetailedScopeSuite {
+            @Test(directParamShadow(supported: standard))
+            func directParamNoFalsePositive() {}
+
+            @Test(closureParamShadow())
+            func closureParamNoFalsePositive() {}
+
+            @Test(nestedBlockExitedShadow())
+            func nestedBlockExitStillRejected() {}
+        }
+        """
+
+        let scan = scanner.scan(source: source, filePath: "/Tests/DetailedScopeSuite.swift", targetName: "AppTests")
+        let errors = scan.diagnostics.filter { $0.code == .indirectRuntimeTrait }
+        #expect(errors.count == 1)
+        #expect(errors.first?.scopeIdentifier == "AppTests/DetailedScopeSuite/nestedBlockExitStillRejected()")
+    }
 }
