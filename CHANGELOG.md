@@ -2,7 +2,7 @@
 
 All notable changes to Simphony will be documented in this file.
 
-## [Unreleased]
+## [0.2.0] - 2026-12-17
 
 ### Added
 - Automatic `.xcresult` consolidation (`XCResultMerger`) producing `xcresults/combined.xcresult` across all executed runtimes (via `xcrun xcresulttool merge` for two or more runtimes, or direct copy for a single runtime) while preserving per-runtime bundles.
