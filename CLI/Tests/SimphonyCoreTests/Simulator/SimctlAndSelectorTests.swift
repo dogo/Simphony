@@ -169,4 +169,54 @@ struct SimctlAndSelectorTests {
         )
         #expect(requested.device.udid == "UDID-185-IPHONE15")
     }
+
+    @Test("Parses xcodebuild -showdestinations output for compatible and incompatible iOS Simulators")
+    func parsesShowDestinationsOutput() {
+        let output = """
+        Available destinations for the "AppTests" scheme:
+        Destinations compatible with the "AppTests" scheme:
+                { platform:iOS, id:dvtdevice-DVTiPhonePlaceholder-iphoneos:placeholder, name:Any iOS Device }
+                { platform:iOS Simulator, id:dvtdevice-DVTiOSDeviceSimulatorPlaceholder-iphonesimulator:placeholder, name:Any iOS Simulator Device }
+                { platform:iOS Simulator, arch:arm64, id:UDID-262-IPHONE17, OS:26.2, name:iPhone 17 }
+                { platform:iOS Simulator, arch:arm64, id:UDID-185-IPAD, OS:18.5, name:iPad Pro }
+                { platform:macOS, arch:arm64, variant:Designed for [iPad,iPhone], id:MAC-1, name:My Mac }
+        Destinations incompatible with the "AppTests" scheme:
+                { platform:iOS Simulator, arch:arm64, id:UDID-180-IPHONE15, OS:18.0, name:iPhone 15, error:iOS 18.0 is below deployment target, requires 18.5 }
+        """
+
+        let parsed = SchemeDestinationResolver().parse(output: output)
+        #expect(parsed.compatibleSimulatorUDIDs == ["UDID-262-IPHONE17", "UDID-185-IPAD"])
+        #expect(
+            parsed.incompatibleReasonsByUDID == [
+                "UDID-180-IPHONE15": "iOS 18.0 is below deployment target, requires 18.5",
+            ]
+        )
+    }
+
+    @Test("Filters simulators by scheme eligibility and supports iPad-only fallback")
+    func filtersBySchemeEligibilityAndSupportsIPadOnlyFallback() async throws {
+        let mock = MockProcessRunner(responses: [
+            "simctl list runtimes --json": Data(runtimesJSON.utf8),
+            "simctl list devices --json": Data(devicesJSON.utf8),
+            "simctl list devicetypes --json": Data(deviceTypesJSON.utf8),
+        ])
+        let catalog = try await SimctlClient(processRunner: mock).loadCatalog()
+        let selector = SimulatorSelector()
+
+        // Deployment target higher than iOS 18 -> only iOS 26.2 simulator is eligible.
+        let highTargetEligible: Set = ["UDID-262-IPHONE17"]
+        #expect(selector.select(for: .iOS(18), in: catalog, eligibleDeviceUDIDs: highTargetEligible) == nil)
+        let latestHigh = try #require(
+            selector.selectLatestAvailable(in: catalog, eligibleDeviceUDIDs: highTargetEligible)
+        )
+        #expect(latestHigh.device.udid == "UDID-262-IPHONE17")
+
+        // iPad-only app -> only iPad Pro is eligible; selector falls back deterministically to the eligible iPad.
+        let iPadOnlyEligible: Set = ["UDID-185-IPAD"]
+        let selectedIPad = try #require(
+            selector.select(for: .iOS(18), in: catalog, eligibleDeviceUDIDs: iPadOnlyEligible)
+        )
+        #expect(selectedIPad.device.udid == "UDID-185-IPAD")
+        #expect(selectedIPad.device.name == "iPad Pro")
+    }
 }

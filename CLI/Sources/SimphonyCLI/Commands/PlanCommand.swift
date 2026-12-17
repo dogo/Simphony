@@ -26,11 +26,17 @@ struct PlanCommand: AsyncParsableCommand {
             )
 
             let catalog = try await SimctlClient().loadCatalog()
+            let eligibility = try? await SchemeDestinationResolver().eligibleDestinations(
+                container: config.container,
+                scheme: config.scheme,
+                configuration: config.buildConfiguration
+            )
 
             let plan = try ExecutionPlanner().plan(
                 discovery: discovery,
                 catalog: catalog,
-                configuration: config
+                configuration: config,
+                eligibleDeviceUDIDs: eligibility?.compatibleSimulatorUDIDs
             )
 
             if let outputDir = options.output {

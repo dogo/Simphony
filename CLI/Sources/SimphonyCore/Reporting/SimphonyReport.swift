@@ -123,6 +123,7 @@ public struct SimphonyReport: Sendable, Hashable, Codable {
     public let runtimes: [RuntimeSummary]
     public let tests: [TestExecutionRecord]
     public let missingRequirements: [MissingRuntimeRequirement]
+    public let warnings: [String]
     public let errors: [String]
 
     public init(
@@ -135,6 +136,7 @@ public struct SimphonyReport: Sendable, Hashable, Codable {
         runtimes: [RuntimeSummary],
         tests: [TestExecutionRecord],
         missingRequirements: [MissingRuntimeRequirement],
+        warnings: [String] = [],
         errors: [String]
     ) {
         self.schemaVersion = schemaVersion
@@ -146,6 +148,7 @@ public struct SimphonyReport: Sendable, Hashable, Codable {
         self.runtimes = runtimes
         self.tests = tests
         self.missingRequirements = missingRequirements
+        self.warnings = warnings
         self.errors = errors
 
         totals = ReportTotals(

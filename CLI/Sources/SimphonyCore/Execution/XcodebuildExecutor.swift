@@ -24,6 +24,7 @@ public struct XcodebuildExecutor: Sendable {
     private let processRunner: any ProcessRunning
     private let discoveryService: DiscoveryService
     private let catalogProvider: any SimulatorCatalogProviding
+    private let destinationProvider: any SchemeDestinationProviding
     private let planner: ExecutionPlanner
     private let inventoryParser: XcodeInventoryParser
     private let xcresultParser: XCResultParser
@@ -33,6 +34,7 @@ public struct XcodebuildExecutor: Sendable {
         processRunner: any ProcessRunning = SystemProcessRunner(),
         discoveryService: DiscoveryService = DiscoveryService(),
         catalogProvider: (any SimulatorCatalogProviding)? = nil,
+        destinationProvider: (any SchemeDestinationProviding)? = nil,
         planner: ExecutionPlanner = ExecutionPlanner(),
         inventoryParser: XcodeInventoryParser = XcodeInventoryParser(),
         xcresultParser: XCResultParser? = nil,
@@ -41,6 +43,8 @@ public struct XcodebuildExecutor: Sendable {
         self.processRunner = processRunner
         self.discoveryService = discoveryService
         self.catalogProvider = catalogProvider ?? SimctlClient(processRunner: processRunner)
+        self.destinationProvider = destinationProvider
+            ?? SchemeDestinationResolver(processRunner: processRunner, xcodebuildPath: xcodebuildPath)
         self.planner = planner
         self.inventoryParser = inventoryParser
         self.xcresultParser = xcresultParser ?? XCResultParser(processRunner: processRunner)
@@ -60,52 +64,63 @@ public struct XcodebuildExecutor: Sendable {
         try fileManager.createDirectory(at: tmpDir, withIntermediateDirectories: true)
 
         let catalog = try await catalogProvider.loadCatalog()
+        let eligibleUDIDs = try? await destinationProvider.eligibleDestinations(
+            container: configuration.container,
+            scheme: configuration.scheme,
+            configuration: configuration.buildConfiguration
+        )?.compatibleSimulatorUDIDs
+
         let provisionalDiscovery = try discoveryService.discoverProvisional(
             container: configuration.container,
             scheme: configuration.scheme
         )
-        let provisionalPlan = try planner.plan(
-            discovery: provisionalDiscovery,
-            catalog: catalog,
-            configuration: configuration
-        )
 
-        // Pre-flight check: stop before building on discovery errors or missing runtimes under fail policy.
-        if provisionalPlan.hasDiscoveryErrors {
-            let errors = provisionalPlan.diagnostics
-                .filter { $0.severity == .error }
-                .map(\.description)
-            return try finalizeEarly(
-                plan: provisionalPlan,
+        let provisionalPlan: ExecutionPlan?
+        do {
+            provisionalPlan = try planner.plan(
+                discovery: provisionalDiscovery,
+                catalog: catalog,
                 configuration: configuration,
-                outputDir: outputDir,
-                exitCode: .discoveryFailure,
-                errors: errors,
-                startTime: startTime
+                eligibleDeviceUDIDs: eligibleUDIDs
             )
+        } catch ConfigurationError.emptySelectionAfterFilters {
+            provisionalPlan = nil
         }
 
-        if provisionalPlan.hasMissingRuntimes, configuration.missingRuntimePolicy == .fail {
-            let errors = provisionalPlan.missingRequirements.map {
-                "Missing required runtime '\($0.requestedConstraint)' for \($0.testIdentifiers.count) test(s)."
-            }
+        let fallbackProvisionalPlan = provisionalPlan ?? ExecutionPlan(
+            validationMode: provisionalDiscovery.validationMode,
+            scheme: configuration.scheme,
+            buildConfiguration: configuration.buildConfiguration,
+            defaultRuntimeDescription: configuration.defaultRuntime?.description,
+            missingRuntimePolicy: configuration.missingRuntimePolicy,
+            groups: [],
+            entries: [],
+            missingRequirements: [],
+            diagnostics: provisionalDiscovery.diagnostics
+        )
+
+        // Choose a simulator destination to build and enumerate authoritative tests before enforcing
+        // discovery/missing-runtime gates (tests may be excluded by #if or Xcode test plans).
+        let buildDestinationUDID: String? = provisionalPlan?.groups.last?.deviceUDID
+            ?? SimulatorSelector().selectLatestAvailable(
+                in: catalog,
+                requestedDevice: configuration.requestedDevice,
+                preferredDevices: configuration.preferredDevices,
+                eligibleDeviceUDIDs: eligibleUDIDs
+            )?.device.udid
+
+        guard let buildDestinationUDID else {
+            let errors = fallbackProvisionalPlan.missingRequirements.isEmpty
+                ? ["No compatible iOS Simulator is available for scheme '\(configuration.scheme)'."]
+                : fallbackProvisionalPlan.missingRequirements.map {
+                    "Missing required runtime '\($0.requestedConstraint)' for \($0.testIdentifiers.count) test(s)."
+                }
             return try finalizeEarly(
-                plan: provisionalPlan,
+                plan: fallbackProvisionalPlan,
                 configuration: configuration,
                 outputDir: outputDir,
                 exitCode: .runtimeUnavailable,
                 errors: errors,
-                startTime: startTime
-            )
-        }
-
-        guard let primaryGroup = provisionalPlan.groups.last else {
-            return try finalizeEarly(
-                plan: provisionalPlan,
-                configuration: configuration,
-                outputDir: outputDir,
-                exitCode: provisionalPlan.plannedExitCode,
-                errors: [],
                 startTime: startTime
             )
         }
@@ -118,7 +133,7 @@ public struct XcodebuildExecutor: Sendable {
             scheme: configuration.scheme,
             configuration: configuration.buildConfiguration,
             derivedDataPath: sharedDerivedData.path,
-            destinationUDID: primaryGroup.deviceUDID
+            destinationUDID: buildDestinationUDID
         )
 
         let buildOutput = try await processRunner.run(executable: xcodebuildPath, arguments: buildArgs)
@@ -126,7 +141,7 @@ public struct XcodebuildExecutor: Sendable {
 
         guard buildOutput.exitCode == 0 else {
             return try finalizeEarly(
-                plan: provisionalPlan,
+                plan: fallbackProvisionalPlan,
                 configuration: configuration,
                 outputDir: outputDir,
                 exitCode: .buildFailure,
@@ -144,7 +159,7 @@ public struct XcodebuildExecutor: Sendable {
             scheme: configuration.scheme,
             configuration: configuration.buildConfiguration,
             derivedDataPath: sharedDerivedData.path,
-            destinationUDID: primaryGroup.deviceUDID,
+            destinationUDID: buildDestinationUDID,
             outputPath: enumerationPath
         )
         let enumOutput = try await processRunner.run(executable: xcodebuildPath, arguments: enumArgs)
@@ -153,7 +168,7 @@ public struct XcodebuildExecutor: Sendable {
 
         guard enumOutput.exitCode == 0, fileManager.fileExists(atPath: enumerationPath) else {
             return try finalizeEarly(
-                plan: provisionalPlan,
+                plan: fallbackProvisionalPlan,
                 configuration: configuration,
                 outputDir: outputDir,
                 exitCode: .discoveryFailure,
@@ -167,7 +182,7 @@ public struct XcodebuildExecutor: Sendable {
             inventory = try inventoryParser.parse(filePath: enumerationPath)
         } catch {
             return try finalizeEarly(
-                plan: provisionalPlan,
+                plan: fallbackProvisionalPlan,
                 configuration: configuration,
                 outputDir: outputDir,
                 exitCode: .discoveryFailure,
@@ -185,7 +200,8 @@ public struct XcodebuildExecutor: Sendable {
         let validatedPlan = try planner.plan(
             discovery: validatedDiscovery,
             catalog: catalog,
-            configuration: configuration
+            configuration: configuration,
+            eligibleDeviceUDIDs: eligibleUDIDs
         )
         try validatedPlan.encodePrettyJSON().write(to: outputDir.appendingPathComponent("plan.json"))
 
@@ -213,6 +229,17 @@ public struct XcodebuildExecutor: Sendable {
                 outputDir: outputDir,
                 exitCode: .runtimeUnavailable,
                 errors: errors,
+                startTime: startTime
+            )
+        }
+
+        if validatedPlan.groups.isEmpty {
+            return try finalizeEarly(
+                plan: validatedPlan,
+                configuration: configuration,
+                outputDir: outputDir,
+                exitCode: validatedPlan.plannedExitCode,
+                errors: [],
                 startTime: startTime
             )
         }
@@ -247,11 +274,15 @@ public struct XcodebuildExecutor: Sendable {
         var observedExitCodes: [SimphonyExitCode] = []
         var allRecords: [TestExecutionRecord] = []
         var allRuntimeSummaries: [RuntimeSummary] = []
+        var allWarnings: [String] = validatedPlan.diagnostics
+            .filter { $0.severity == .warning }
+            .map(\.description)
         var allErrors: [String] = []
 
         for result in orderedResults {
             allRuntimeSummaries.append(result.summary)
             allRecords.append(contentsOf: result.records)
+            allWarnings.append(contentsOf: result.warnings)
             allErrors.append(contentsOf: result.errors)
             observedExitCodes.append(contentsOf: result.exitCodes)
         }
@@ -297,6 +328,7 @@ public struct XcodebuildExecutor: Sendable {
                 return lhs.identifier < rhs.identifier
             },
             missingRequirements: validatedPlan.missingRequirements,
+            warnings: allWarnings,
             errors: allErrors
         )
 
@@ -315,6 +347,7 @@ public struct XcodebuildExecutor: Sendable {
                 runtimes: allRuntimeSummaries,
                 tests: report.tests,
                 missingRequirements: validatedPlan.missingRequirements,
+                warnings: allWarnings,
                 errors: allErrors
             )
         }
@@ -332,6 +365,7 @@ public struct XcodebuildExecutor: Sendable {
     private struct GroupRunOutcome: Sendable {
         let summary: RuntimeSummary
         let records: [TestExecutionRecord]
+        let warnings: [String]
         let errors: [String]
         let exitCodes: [SimphonyExitCode]
     }
@@ -354,6 +388,7 @@ public struct XcodebuildExecutor: Sendable {
         let destination = ReportedDestination(deviceName: group.deviceName, deviceUDID: group.deviceUDID)
         let fileManager = FileManager.default
 
+        var warnings: [String] = []
         var errors: [String] = []
         var exitCodes: [SimphonyExitCode] = []
 
@@ -490,7 +525,7 @@ public struct XcodebuildExecutor: Sendable {
                 )
             }
 
-            let casesByID = Dictionary(uniqueKeysWithValues: parsedCases.map { ($0.canonicalIdentifier, $0) })
+            let groupedCases = Dictionary(grouping: parsedCases, by: \.canonicalIdentifier)
             var records: [TestExecutionRecord] = []
             var passed = 0
             var failed = 0
@@ -502,9 +537,15 @@ public struct XcodebuildExecutor: Sendable {
                 let suite = entry?.suitePath.joined(separator: "/") ?? ""
                 let requested = entry?.requestedConstraints ?? []
 
-                if let resultCase = casesByID[testID] {
+                if let matches = groupedCases[testID], !matches.isEmpty {
+                    if matches.count > 1 {
+                        warnings.append(
+                            "Duplicate xcresult entries (\(matches.count)) for '\(testID)' on \(group.runtimeName); aggregated worst outcome."
+                        )
+                    }
+                    let aggregated = aggregateCases(matches)
                     let status: ReportedTestStatus
-                    switch resultCase.outcome {
+                    switch aggregated.outcome {
                     case .passed:
                         status = .passed
                         passed += 1
@@ -525,8 +566,8 @@ public struct XcodebuildExecutor: Sendable {
                             effectiveRuntime: group.runtimeVersion,
                             destination: destination,
                             status: status,
-                            durationSeconds: resultCase.durationSeconds,
-                            diagnostics: resultCase.messages
+                            durationSeconds: aggregated.durationSeconds,
+                            diagnostics: aggregated.messages
                         )
                     )
                 } else {
@@ -549,6 +590,51 @@ public struct XcodebuildExecutor: Sendable {
                 }
             }
 
+            let scheduledSet = Set(group.testIdentifiers)
+            let unexpectedIDs = groupedCases.keys
+                .filter { !scheduledSet.contains($0) }
+                .sorted()
+
+            for unexpectedID in unexpectedIDs {
+                guard let matches = groupedCases[unexpectedID], !matches.isEmpty else { continue }
+                let aggregated = aggregateCases(matches)
+                let components = unexpectedID.split(separator: "/").map(String.init)
+                let target = components.first ?? ""
+                let suite = components.count > 2 ? components.dropFirst().dropLast().joined(separator: "/") : ""
+
+                let status: ReportedTestStatus
+                switch aggregated.outcome {
+                case .passed:
+                    status = .passed
+                    passed += 1
+                case .failed:
+                    status = .failed
+                    failed += 1
+                    exitCodes.append(.testFailure)
+                    errors.append("Unexpected test '\(unexpectedID)' failed on \(group.runtimeName).")
+                case .skipped:
+                    status = .skipped
+                    skipped += 1
+                }
+
+                warnings.append(
+                    "Unexpected test '\(unexpectedID)' was executed on \(group.runtimeName) outside the planned matrix (status: \(status.rawValue))."
+                )
+                records.append(
+                    TestExecutionRecord(
+                        identifier: unexpectedID,
+                        target: target,
+                        suite: suite,
+                        requestedConstraints: ["unexpected"],
+                        effectiveRuntime: group.runtimeVersion,
+                        destination: destination,
+                        status: status,
+                        durationSeconds: aggregated.durationSeconds,
+                        diagnostics: ["Executed outside planned matrix."] + aggregated.messages
+                    )
+                )
+            }
+
             if testOutput.exitCode != 0, failed == 0 {
                 errors.append("xcodebuild exited with code \(testOutput.exitCode) on \(group.runtimeName) with no recorded test failures. See \(logURL.path).")
                 exitCodes.append(.executionFailure)
@@ -569,6 +655,7 @@ public struct XcodebuildExecutor: Sendable {
             return GroupRunOutcome(
                 summary: summary,
                 records: records,
+                warnings: warnings,
                 errors: errors,
                 exitCodes: exitCodes
             )
@@ -644,7 +731,26 @@ public struct XcodebuildExecutor: Sendable {
             logPath: logPath,
             xcresultPath: xcresultPath
         )
-        return GroupRunOutcome(summary: summary, records: records, errors: errors, exitCodes: exitCodes)
+        return GroupRunOutcome(summary: summary, records: records, warnings: [], errors: errors, exitCodes: exitCodes)
+    }
+
+    private struct AggregatedCaseResult: Sendable {
+        let outcome: TestCaseOutcome
+        let durationSeconds: Double
+        let messages: [String]
+    }
+
+    private func aggregateCases(_ matches: [XCResultTestCase]) -> AggregatedCaseResult {
+        let outcome: TestCaseOutcome = if matches.contains(where: { $0.outcome == .failed }) {
+            .failed
+        } else if matches.contains(where: { $0.outcome == .passed }) {
+            .passed
+        } else {
+            .skipped
+        }
+        let duration = matches.reduce(0.0) { $0 + $1.durationSeconds }
+        let messages = matches.flatMap(\.messages)
+        return AggregatedCaseResult(outcome: outcome, durationSeconds: duration, messages: messages)
     }
 
     private func runGroupsWithBoundedParallelism<T: Sendable>(
@@ -715,6 +821,10 @@ public struct XcodebuildExecutor: Sendable {
             }
         }
 
+        let warnings = plan.diagnostics
+            .filter { $0.severity == .warning }
+            .map(\.description)
+
         let report = SimphonyReport(
             validationMode: plan.validationMode,
             scheme: configuration.scheme,
@@ -724,6 +834,7 @@ public struct XcodebuildExecutor: Sendable {
             runtimes: [],
             tests: records,
             missingRequirements: plan.missingRequirements,
+            warnings: warnings,
             errors: errors
         )
         try writeReports(report: report, configuration: configuration, outputDir: outputDir)

@@ -61,11 +61,10 @@ public struct TestCorrelator: Sendable {
         inventory: XcodeTestInventory?,
         priorDiagnostics: [DiscoveryDiagnostic] = []
     ) -> DiscoveryReport {
-        var diagnostics = priorDiagnostics + staticResult.diagnostics
-
         let groupedStatic = Dictionary(grouping: staticResult.tests, by: \.canonicalIdentifier)
 
         guard let inventory else {
+            var diagnostics = priorDiagnostics + staticResult.diagnostics
             return buildProvisionalReport(
                 groupedStatic: groupedStatic,
                 diagnostics: &diagnostics
@@ -75,6 +74,16 @@ public struct TestCorrelator: Sendable {
         let enabledIdentifiers = inventory.enabledIdentifiers
         let disabledSet = Set(inventory.disabledIdentifiers)
         let enabledSet = Set(enabledIdentifiers)
+
+        // Retain global diagnostics and only static diagnostics that apply to enabled inventory tests.
+        var diagnostics = priorDiagnostics + staticResult.diagnostics.filter { diagnostic in
+            guard let scope = diagnostic.scopeIdentifier else {
+                return true
+            }
+            return enabledIdentifiers.contains { id in
+                id == scope || id.hasPrefix(scope + "/")
+            }
+        }
 
         var discoveredTests: [DiscoveredTest] = []
 
@@ -100,7 +109,8 @@ public struct TestCorrelator: Sendable {
                         DiscoveryDiagnostic(
                             severity: .error,
                             code: .uncorrelatedInventoryTest,
-                            message: "Xcode enumerated test '\(identifier)', but no matching Swift Testing declaration was discovered statically."
+                            message: "Xcode enumerated test '\(identifier)', but no matching Swift Testing declaration was discovered statically.",
+                            scopeIdentifier: identifier
                         )
                     )
                 } else {
@@ -108,7 +118,8 @@ public struct TestCorrelator: Sendable {
                         DiscoveryDiagnostic(
                             severity: .warning,
                             code: .uncorrelatedInventoryTest,
-                            message: "Skipping non-Swift-Testing inventory entry '\(identifier)' (XCTest is not managed by Simphony in v0.1)."
+                            message: "Skipping non-Swift-Testing inventory entry '\(identifier)' (XCTest is not managed by Simphony in v0.1).",
+                            scopeIdentifier: identifier
                         )
                     )
                 }
@@ -119,7 +130,8 @@ public struct TestCorrelator: Sendable {
                         severity: .error,
                         code: .ambiguousTestIdentifier,
                         message: "Test identifier '\(identifier)' matches \(matches.count) static declarations (\(locations)).",
-                        location: matches.first?.location
+                        location: matches.first?.location,
+                        scopeIdentifier: identifier
                     )
                 )
             }
@@ -135,7 +147,8 @@ public struct TestCorrelator: Sendable {
                         severity: .warning,
                         code: .uncorrelatedStaticTest,
                         message: "Static declaration '\(identifier)' was not present in the Xcode enumerated test inventory (possibly excluded by conditional compilation or test plan).",
-                        location: match.location
+                        location: match.location,
+                        scopeIdentifier: identifier
                     )
                 )
             }
@@ -162,7 +175,8 @@ public struct TestCorrelator: Sendable {
                         severity: .error,
                         code: .ambiguousTestIdentifier,
                         message: "Test identifier '\(identifier)' matches \(matches.count) static declarations (\(locations)).",
-                        location: matches.first?.location
+                        location: matches.first?.location,
+                        scopeIdentifier: identifier
                     )
                 )
                 continue

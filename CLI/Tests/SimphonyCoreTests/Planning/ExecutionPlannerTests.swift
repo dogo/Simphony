@@ -199,4 +199,94 @@ struct ExecutionPlannerTests {
             try planner.plan(discovery: discovery, catalog: catalog, configuration: config)
         }
     }
+
+    @Test("Explicit major default with multiple minor --runtime filters executes unconstrained test only once on latest-patch")
+    func explicitDefaultWithMultipleMinorFiltersRunsOnce() throws {
+        let catalog = makeCatalog(versions: [
+            OSVersion(major: 18, minor: 0),
+            OSVersion(major: 18, minor: 2),
+        ])
+        let discovery = DiscoveryReport(
+            validationMode: .validated,
+            tests: [makeTest("AppTests/Suite/unconstrained()", constraint: nil)],
+            diagnostics: []
+        )
+
+        let config = SimphonyConfiguration(
+            container: .project("App.xcodeproj"),
+            scheme: "AppTests",
+            defaultRuntime: .iOS(18),
+            runtimeFilters: [.iOS(18, 0), .iOS(18, 2)]
+        )
+
+        let plan = try planner.plan(discovery: discovery, catalog: catalog, configuration: config)
+        #expect(plan.plannedExitCode == .success)
+        #expect(plan.groups.count == 1)
+        #expect(plan.groups[0].runtimeVersion == OSVersion(major: 18, minor: 2))
+        #expect(plan.groups[0].testIdentifiers == ["AppTests/Suite/unconstrained()"])
+    }
+
+    @Test("Filters scoped discovery diagnostics by --only-testing and --skip-testing without dropping global or ancestor errors")
+    func filtersScopedDiagnosticsByTestSelection() throws {
+        let catalog = makeCatalog(versions: [OSVersion(major: 26, minor: 0)])
+        let discovery = DiscoveryReport(
+            validationMode: .provisional,
+            tests: [
+                makeTest("AppTests/HealthySuite/good()", constraint: RuntimeConstraint(.iOS(26))),
+                makeTest("AppTests/BrokenSuite/impossible()", constraint: RuntimeConstraint()),
+            ],
+            diagnostics: [
+                DiscoveryDiagnostic(
+                    severity: .error,
+                    code: .emptyRuntimeIntersection,
+                    message: "Empty intersection on broken test",
+                    scopeIdentifier: "AppTests/BrokenSuite/impossible()"
+                ),
+                DiscoveryDiagnostic(
+                    severity: .error,
+                    code: .invalidRuntimeArgument,
+                    message: "Invalid trait on BrokenSuite",
+                    scopeIdentifier: "AppTests/BrokenSuite"
+                ),
+                DiscoveryDiagnostic(
+                    severity: .warning,
+                    code: .uncorrelatedInventoryTest,
+                    message: "Skipped XCTest",
+                    scopeIdentifier: "AppTests/LegacyXCTest"
+                ),
+            ]
+        )
+
+        // --only-testing HealthySuite drops BrokenSuite and LegacyXCTest diagnostics -> exit 0!
+        let onlyHealthyConfig = SimphonyConfiguration(
+            container: .project("App.xcodeproj"),
+            scheme: "AppTests",
+            onlyTesting: ["AppTests/HealthySuite"]
+        )
+        let onlyHealthyPlan = try planner.plan(discovery: discovery, catalog: catalog, configuration: onlyHealthyConfig)
+        #expect(!onlyHealthyPlan.hasDiscoveryErrors)
+        #expect(onlyHealthyPlan.diagnostics.isEmpty)
+        #expect(onlyHealthyPlan.plannedExitCode == .success)
+
+        // --skip-testing BrokenSuite/impossible() drops both test diagnostic and BrokenSuite suite diagnostic (since no tests remain in BrokenSuite).
+        let skipBrokenConfig = SimphonyConfiguration(
+            container: .project("App.xcodeproj"),
+            scheme: "AppTests",
+            skipTesting: ["AppTests/BrokenSuite/impossible()"]
+        )
+        let skipBrokenPlan = try planner.plan(discovery: discovery, catalog: catalog, configuration: skipBrokenConfig)
+        #expect(!skipBrokenPlan.hasDiscoveryErrors)
+        #expect(skipBrokenPlan.plannedExitCode == .success)
+
+        // --only-testing BrokenSuite/impossible() keeps BOTH the test diagnostic and its ancestor suite diagnostic!
+        let onlyBrokenConfig = SimphonyConfiguration(
+            container: .project("App.xcodeproj"),
+            scheme: "AppTests",
+            onlyTesting: ["AppTests/BrokenSuite/impossible()"]
+        )
+        let onlyBrokenPlan = try planner.plan(discovery: discovery, catalog: catalog, configuration: onlyBrokenConfig)
+        #expect(onlyBrokenPlan.hasDiscoveryErrors)
+        #expect(onlyBrokenPlan.diagnostics.count == 2)
+        #expect(onlyBrokenPlan.plannedExitCode == .discoveryFailure)
+    }
 }

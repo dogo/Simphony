@@ -11,6 +11,17 @@ private struct StaticCatalogProvider: SimulatorCatalogProviding {
     }
 }
 
+private struct StaticDestinationProvider: SchemeDestinationProviding {
+    let eligibility: SchemeDestinationEligibility?
+    func eligibleDestinations(
+        container: ProjectContainer,
+        scheme: String,
+        configuration: String
+    ) async throws -> SchemeDestinationEligibility? {
+        eligibility
+    }
+}
+
 private final class RecordingMockProcessRunner: ProcessRunning {
     private let handler: @Sendable (String, [String]) throws -> ProcessOutput
     private let recorded = OSAllocatedUnfairLock(initialState: [[String]]())
@@ -43,6 +54,12 @@ struct XcodebuildExecutorTests {
             .deletingLastPathComponent() // Tests
             .deletingLastPathComponent() // CLI
             .deletingLastPathComponent() // repo root
+    }
+
+    private static var poc1ProjectPath: String {
+        repoRoot
+            .appendingPathComponent("Fixtures/XcodeProject/PoC1Fixture.xcodeproj")
+            .path
     }
 
     private func makeCatalog(versions: [OSVersion]) -> SimulatorCatalog {
@@ -80,14 +97,10 @@ struct XcodebuildExecutorTests {
         return SimulatorCatalog(runtimes: runtimes, devices: devices, deviceTypes: deviceTypes)
     }
 
-    @Test("Executes build once, enumerates once, runs parallel groups with isolated paths, and writes reports")
+    @Test("Executes build once, enumerates once, runs parallel groups with isolated paths, writes reports, and surfaces warnings")
     func endToEndMockedParallelExecution() async throws {
-        let projectPath = Self.repoRoot
-            .appendingPathComponent("Fixtures/XcodeProject/PoC1Fixture.xcodeproj")
-            .path
-
         let tempOut = FileManager.default.temporaryDirectory
-            .appendingPathComponent("simphony-exec-test-\(UUID().uuidString)", isDirectory: true)
+            .appendingPathComponent("simphony-exec-parallel-\(UUID().uuidString)", isDirectory: true)
         defer { try? FileManager.default.removeItem(at: tempOut) }
 
         let catalog = makeCatalog(versions: [
@@ -104,30 +117,7 @@ struct XcodebuildExecutorTests {
               "enabledTests": [
                 { "identifier": "PoC1FixtureExtraTests/ExtraTargetTests/secondTargetIOS17()" },
                 { "identifier": "PoC1FixtureExtraTests/ExtraTargetTests/secondTargetIOS27_3()" },
-                { "identifier": "PoC1FixtureTests/OuterNavigationSuite/InnerIOS27Suite/emptyIntersectionWithInnerSuite()" },
-                { "identifier": "PoC1FixtureTests/OuterNavigationSuite/InnerIOS27Suite/inheritsInnerAndOuter()" },
-                { "identifier": "PoC1FixtureTests/OuterNavigationSuite/InnerIOS27Suite/narrowsToMinor27_3()" },
-                { "identifier": "PoC1FixtureTests/OuterNavigationSuite/inheritsOuterSuite()" },
-                { "identifier": "PoC1FixtureTests/OuterNavigationSuite/narrowsToIOS17()" },
-                { "identifier": "PoC1FixtureTests/OuterNavigationSuite/narrowsToIOS27()" },
-                { "identifier": "PoC1FixtureTests/OverloadedRuntimeTests/overloaded()" },
-                { "identifier": "PoC1FixtureTests/OverloadedRuntimeTests/overloaded(label:)" },
-                { "identifier": "PoC1FixtureTests/OverloadedRuntimeTests/overloaded(value:)" },
-                { "identifier": "PoC1FixtureTests/TopLevelRuntimeTests/disjointTraitsOnSameTest()" },
-                { "identifier": "PoC1FixtureTests/TopLevelRuntimeTests/majorIOS17Only()" },
-                { "identifier": "PoC1FixtureTests/TopLevelRuntimeTests/majorIOS27Only()" },
-                { "identifier": "PoC1FixtureTests/TopLevelRuntimeTests/minorIOS17_0()" },
-                { "identifier": "PoC1FixtureTests/TopLevelRuntimeTests/minorIOS17_1NeverMatchesHere()" },
-                { "identifier": "PoC1FixtureTests/TopLevelRuntimeTests/minorIOS27_2NeverMatchesHere()" },
-                { "identifier": "PoC1FixtureTests/TopLevelRuntimeTests/minorIOS27_3()" },
-                { "identifier": "PoC1FixtureTests/TopLevelRuntimeTests/overlappingTraitsAND()" },
-                { "identifier": "PoC1FixtureTests/TopLevelRuntimeTests/parameterizedOnIOS27_3(style:)" },
-                { "identifier": "PoC1FixtureTests/TopLevelRuntimeTests/patchIOS17_0_0()" },
-                { "identifier": "PoC1FixtureTests/TopLevelRuntimeTests/patchIOS27_3_0()" },
-                { "identifier": "PoC1FixtureTests/TopLevelRuntimeTests/patchIOS27_3_1NeverMatchesHere()" },
-                { "identifier": "PoC1FixtureTests/TopLevelRuntimeTests/unconstrainedRunsEverywhere()" },
-                { "identifier": "PoC1FixtureTests/TopLevelRuntimeTests/unionIOS17Or27()" },
-                { "identifier": "PoC1FixtureTests/freeFunctionOnIOS27_3()" }
+                { "identifier": "PoC1FixtureExtraTests/LegacySnapshotTestCase" }
               ],
               "disabledTests": []
             }
@@ -135,9 +125,263 @@ struct XcodebuildExecutorTests {
         }
         """
 
-        // Use TuistFixture-like clean subset via --only-testing on PoC1FixtureExtraTests + union/overloads,
-        // wait: PoC1FixtureTests has 2 intentional empty intersections!
-        // Let's test pre-flight discovery error exit 6 AND a clean fixture run!
+        let ios17ResultJSON = """
+        {
+          "testNodes": [
+            {
+              "name": "PoC1FixtureExtraTests",
+              "nodeType": "Unit test bundle",
+              "children": [
+                {
+                  "name": "secondTargetIOS17",
+                  "nodeIdentifier": "ExtraTargetTests/secondTargetIOS17()",
+                  "nodeType": "Test Case",
+                  "result": "Passed",
+                  "durationInSeconds": 0.015
+                }
+              ]
+            }
+          ]
+        }
+        """
+
+        let ios27ResultJSON = """
+        {
+          "testNodes": [
+            {
+              "name": "PoC1FixtureExtraTests",
+              "nodeType": "Unit test bundle",
+              "children": [
+                {
+                  "name": "secondTargetIOS27_3",
+                  "nodeIdentifier": "ExtraTargetTests/secondTargetIOS27_3()",
+                  "nodeType": "Test Case",
+                  "result": "Passed",
+                  "durationInSeconds": 0.025
+                }
+              ]
+            }
+          ]
+        }
+        """
+
+        let runner = RecordingMockProcessRunner { executable, args in
+            if executable.hasSuffix("xcrun"), args.first == "xcresulttool" {
+                let path = args.last ?? ""
+                let json = path.contains("ios-17.0") ? ios17ResultJSON : ios27ResultJSON
+                return ProcessOutput(exitCode: 0, stdout: Data(json.utf8), stderr: Data())
+            }
+            if args.first == "build-for-testing" {
+                if let ddIdx = args.firstIndex(of: "-derivedDataPath"), ddIdx + 1 < args.count {
+                    let productsDir = URL(fileURLWithPath: args[ddIdx + 1]).appendingPathComponent("Build/Products", isDirectory: true)
+                    try FileManager.default.createDirectory(at: productsDir, withIntermediateDirectories: true)
+                }
+                return ProcessOutput(exitCode: 0, stdout: Data("BUILD SUCCEEDED\n".utf8), stderr: Data())
+            }
+            if args.contains("-enumerate-tests"),
+               let idx = args.firstIndex(of: "-test-enumeration-output-path"),
+               idx + 1 < args.count {
+                try Data(enumJSON.utf8).write(to: URL(fileURLWithPath: args[idx + 1]))
+                return ProcessOutput(exitCode: 0, stdout: Data(), stderr: Data())
+            }
+            if args.first == "test-without-building",
+               let idx = args.firstIndex(of: "-resultBundlePath"),
+               idx + 1 < args.count {
+                try FileManager.default.createDirectory(
+                    at: URL(fileURLWithPath: args[idx + 1]),
+                    withIntermediateDirectories: true
+                )
+                return ProcessOutput(exitCode: 0, stdout: Data("TEST SUCCEEDED\n".utf8), stderr: Data())
+            }
+            return ProcessOutput(exitCode: 0, stdout: Data(), stderr: Data())
+        }
+
+        let executor = XcodebuildExecutor(
+            processRunner: runner,
+            catalogProvider: StaticCatalogProvider(catalog: catalog),
+            destinationProvider: StaticDestinationProvider(
+                eligibility: SchemeDestinationEligibility(compatibleSimulatorUDIDs: ["UDID-17-0", "UDID-27-3"])
+            )
+        )
+
+        // Selecting PoC1FixtureExtraTests must ignore the intentional empty-intersection errors in PoC1FixtureTests (#02)
+        // and execute both runtimes in parallel with isolated DerivedData directories (#05).
+        let config = SimphonyConfiguration(
+            container: .project(Self.poc1ProjectPath),
+            scheme: "PoC1FixtureTests",
+            parallelism: 2,
+            outputDirectory: tempOut.path,
+            onlyTesting: ["PoC1FixtureExtraTests"]
+        )
+
+        let outcome = try await executor.execute(configuration: config)
+        #expect(outcome.exitCode == .success)
+        #expect(outcome.plan.validationMode == .validated)
+        #expect(outcome.report.totals.passed == 2)
+        #expect(outcome.report.totals.failed == 0)
+        #expect(outcome.report.runtimes.count == 2)
+
+        // Non-Swift-Testing XCTest entry must be surfaced as a report warning (#11).
+        #expect(outcome.report.warnings.count == 1)
+        let firstWarning = try #require(outcome.report.warnings.first)
+        #expect(firstWarning.contains("LegacySnapshotTestCase"))
+        let console = ConsoleReportFormatter().format(outcome.report, outputDirectory: tempOut.path)
+        #expect(console.contains("Warnings (1):"))
+        #expect(console.contains("LegacySnapshotTestCase"))
+
+        let xcodebuildCommands = runner.commands.filter { $0.first?.hasSuffix("xcodebuild") == true }
+        let buildCommands = xcodebuildCommands.filter { $0.contains("build-for-testing") }
+        let enumCommands = xcodebuildCommands.filter { $0.contains("-enumerate-tests") }
+        let testRunCommands = xcodebuildCommands.filter {
+            $0.contains("test-without-building") && !$0.contains("-enumerate-tests")
+        }
+
+        #expect(buildCommands.count == 1)
+        #expect(enumCommands.count == 1)
+        #expect(testRunCommands.count == 2)
+
+        let derivedDataPaths = Set(
+            testRunCommands.compactMap { args -> String? in
+                guard let idx = args.firstIndex(of: "-derivedDataPath"), idx + 1 < args.count else {
+                    return nil
+                }
+                return args[idx + 1]
+            }
+        )
+        #expect(derivedDataPaths.count == 2)
+
+        #expect(FileManager.default.fileExists(atPath: tempOut.appendingPathComponent("plan.json").path))
+        #expect(FileManager.default.fileExists(atPath: tempOut.appendingPathComponent("report.json").path))
+        #expect(FileManager.default.fileExists(atPath: tempOut.appendingPathComponent("junit.xml").path))
+        #expect(FileManager.default.fileExists(atPath: tempOut.appendingPathComponent("logs/build.log").path))
+        #expect(FileManager.default.fileExists(atPath: tempOut.appendingPathComponent("logs/ios-17.0.log").path))
+        #expect(FileManager.default.fileExists(atPath: tempOut.appendingPathComponent("logs/ios-27.3.log").path))
+    }
+
+    @Test("Consults authoritative -enumerate-tests inventory before aborting on excluded discovery errors or missing runtimes")
+    func consultsAuthoritativeInventoryBeforeAborting() async throws {
+        let tempOut = FileManager.default.temporaryDirectory
+            .appendingPathComponent("simphony-exec-auth-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: tempOut) }
+
+        // Only iOS 27.3 is installed (iOS 17 is MISSING!), AND PoC1FixtureTests has 2 static empty-intersection errors.
+        // Authoritative enumeration returns only secondTargetIOS27_3() (simulating an Xcode Test Plan or #if excluding the rest).
+        let catalog = makeCatalog(versions: [OSVersion(major: 27, minor: 3)])
+
+        let enumJSON = """
+        {
+          "errors": [],
+          "values": [
+            {
+              "testPlan": "FilteredPlan",
+              "enabledTests": [
+                { "identifier": "PoC1FixtureExtraTests/ExtraTargetTests/secondTargetIOS27_3()" }
+              ],
+              "disabledTests": [
+                { "identifier": "PoC1FixtureExtraTests/ExtraTargetTests/secondTargetIOS17()" },
+                { "identifier": "PoC1FixtureTests/OuterNavigationSuite/InnerIOS27Suite/emptyIntersectionWithInnerSuite()" },
+                { "identifier": "PoC1FixtureTests/TopLevelRuntimeTests/disjointTraitsOnSameTest()" }
+              ]
+            }
+          ]
+        }
+        """
+
+        let xcresultJSON = """
+        {
+          "testNodes": [
+            {
+              "name": "PoC1FixtureExtraTests",
+              "nodeType": "Unit test bundle",
+              "children": [
+                {
+                  "name": "secondTargetIOS27_3",
+                  "nodeIdentifier": "ExtraTargetTests/secondTargetIOS27_3()",
+                  "nodeType": "Test Case",
+                  "result": "Passed",
+                  "durationInSeconds": 0.01
+                }
+              ]
+            }
+          ]
+        }
+        """
+
+        let runner = RecordingMockProcessRunner { executable, args in
+            if executable.hasSuffix("xcrun"), args.first == "xcresulttool" {
+                return ProcessOutput(exitCode: 0, stdout: Data(xcresultJSON.utf8), stderr: Data())
+            }
+            if args.first == "build-for-testing" {
+                return ProcessOutput(exitCode: 0, stdout: Data("BUILD SUCCEEDED\n".utf8), stderr: Data())
+            }
+            if args.contains("-enumerate-tests"),
+               let idx = args.firstIndex(of: "-test-enumeration-output-path"),
+               idx + 1 < args.count {
+                try Data(enumJSON.utf8).write(to: URL(fileURLWithPath: args[idx + 1]))
+                return ProcessOutput(exitCode: 0, stdout: Data(), stderr: Data())
+            }
+            if args.first == "test-without-building",
+               let idx = args.firstIndex(of: "-resultBundlePath"),
+               idx + 1 < args.count {
+                try FileManager.default.createDirectory(
+                    at: URL(fileURLWithPath: args[idx + 1]),
+                    withIntermediateDirectories: true
+                )
+                return ProcessOutput(exitCode: 0, stdout: Data("TEST SUCCEEDED\n".utf8), stderr: Data())
+            }
+            return ProcessOutput(exitCode: 0, stdout: Data(), stderr: Data())
+        }
+
+        let executor = XcodebuildExecutor(
+            processRunner: runner,
+            catalogProvider: StaticCatalogProvider(catalog: catalog),
+            destinationProvider: StaticDestinationProvider(
+                eligibility: SchemeDestinationEligibility(compatibleSimulatorUDIDs: ["UDID-27-3"])
+            )
+        )
+
+        let config = SimphonyConfiguration(
+            container: .project(Self.poc1ProjectPath),
+            scheme: "PoC1FixtureTests",
+            missingRuntimePolicy: .fail,
+            outputDirectory: tempOut.path
+        )
+
+        let outcome = try await executor.execute(configuration: config)
+        #expect(outcome.exitCode == .success)
+        #expect(outcome.plan.validationMode == .validated)
+        #expect(!outcome.plan.hasDiscoveryErrors)
+        #expect(!outcome.plan.hasMissingRuntimes)
+        #expect(outcome.report.totals.passed == 1)
+    }
+
+    @Test("Stops with discovery failure (exit 6) after authoritative validation when enabled tests have empty intersections")
+    func stopsAfterValidationOnDiscoveryErrors() async throws {
+        let tempOut = FileManager.default.temporaryDirectory
+            .appendingPathComponent("simphony-exec-disc6-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: tempOut) }
+
+        let catalog = makeCatalog(versions: [
+            OSVersion(major: 17, minor: 0),
+            OSVersion(major: 27, minor: 3),
+        ])
+
+        let enumJSON = """
+        {
+          "errors": [],
+          "values": [
+            {
+              "testPlan": "PoC1FixtureTests",
+              "enabledTests": [
+                { "identifier": "PoC1FixtureExtraTests/ExtraTargetTests/secondTargetIOS17()" },
+                { "identifier": "PoC1FixtureTests/OuterNavigationSuite/InnerIOS27Suite/emptyIntersectionWithInnerSuite()" }
+              ],
+              "disabledTests": []
+            }
+          ]
+        }
+        """
+
         let runner = RecordingMockProcessRunner { _, args in
             if args.contains("-enumerate-tests"),
                let idx = args.firstIndex(of: "-test-enumeration-output-path"),
@@ -150,40 +394,35 @@ struct XcodebuildExecutorTests {
 
         let executor = XcodebuildExecutor(
             processRunner: runner,
-            catalogProvider: StaticCatalogProvider(catalog: catalog)
+            catalogProvider: StaticCatalogProvider(catalog: catalog),
+            destinationProvider: StaticDestinationProvider(eligibility: nil)
         )
 
-        // PoC1Fixture.xcodeproj intentionally contains 2 empty-intersection tests -> pre-flight must stop with exit 6 before building!
-        let configWithEmptyIntersections = SimphonyConfiguration(
-            container: .project(projectPath),
+        let config = SimphonyConfiguration(
+            container: .project(Self.poc1ProjectPath),
             scheme: "PoC1FixtureTests",
             outputDirectory: tempOut.path
         )
-        let earlyOutcome = try await executor.execute(configuration: configWithEmptyIntersections)
-        #expect(earlyOutcome.exitCode == .discoveryFailure)
-        #expect(runner.commands.isEmpty)
+
+        let outcome = try await executor.execute(configuration: config)
+        #expect(outcome.exitCode == .discoveryFailure)
+        #expect(outcome.plan.validationMode == .validated)
+        let testRuns = runner.commands.filter {
+            $0.contains("test-without-building") && !$0.contains("-enumerate-tests")
+        }
+        #expect(testRuns.isEmpty)
         #expect(FileManager.default.fileExists(atPath: tempOut.appendingPathComponent("plan.json").path))
         #expect(FileManager.default.fileExists(atPath: tempOut.appendingPathComponent("report.json").path))
     }
 
     @Test("Continues across runtimes on test failure and prioritizes exit 1 over exit 8 (incomplete coverage)")
     func assertionFailureContinuesAndBeatsIncompleteCoverage() async throws {
-        // Only run if TuistFixture.xcworkspace exists, OR build a tiny temporary clean .xcodeproj?
-        // Even better: check TuistFixture.xcworkspace (which has 0 discovery errors!).
-        let tuistWorkspace = Self.repoRoot
-            .appendingPathComponent("Fixtures/TuistProject/TuistFixture.xcworkspace")
-            .path
-
-        guard FileManager.default.fileExists(atPath: tuistWorkspace) else {
-            return
-        }
-
         let tempOut = FileManager.default.temporaryDirectory
             .appendingPathComponent("simphony-exec-fail18-\(UUID().uuidString)", isDirectory: true)
         defer { try? FileManager.default.removeItem(at: tempOut) }
 
         // Only iOS 27.3 is installed (iOS 17 is MISSING!), policy is `skip` -> incomplete coverage (exit 8).
-        // Meanwhile, one test on iOS 27.3 FAILS -> test failure (exit 1) MUST beat exit 8!
+        // Meanwhile, the iOS 27.3 test FAILS -> test failure (exit 1) MUST beat exit 8!
         let catalog = makeCatalog(versions: [OSVersion(major: 27, minor: 3)])
 
         let enumJSON = """
@@ -191,12 +430,10 @@ struct XcodebuildExecutorTests {
           "errors": [],
           "values": [
             {
-              "testPlan": "TuistFixture-Workspace",
+              "testPlan": "PoC1FixtureTests",
               "enabledTests": [
-                { "identifier": "TuistFixtureTests/TuistRuntimeTests/NestedTuistSuite/nestedOnIOS27()" },
-                { "identifier": "TuistFixtureTests/TuistRuntimeTests/greetingOnIOS17()" },
-                { "identifier": "TuistFixtureTests/TuistRuntimeTests/greetingOnIOS27_3()" },
-                { "identifier": "TuistFixtureTests/unconstrainedTuistTest()" }
+                { "identifier": "PoC1FixtureExtraTests/ExtraTargetTests/secondTargetIOS17()" },
+                { "identifier": "PoC1FixtureExtraTests/ExtraTargetTests/secondTargetIOS27_3()" }
               ],
               "disabledTests": []
             }
@@ -208,32 +445,18 @@ struct XcodebuildExecutorTests {
         {
           "testNodes": [
             {
-              "name": "TuistFixtureTests",
+              "name": "PoC1FixtureExtraTests",
               "nodeType": "Unit test bundle",
               "children": [
                 {
-                  "name": "nestedOnIOS27",
-                  "nodeIdentifier": "TuistRuntimeTests/NestedTuistSuite/nestedOnIOS27()",
-                  "nodeType": "Test Case",
-                  "result": "Passed",
-                  "durationInSeconds": 0.01
-                },
-                {
-                  "name": "greetingOnIOS27_3",
-                  "nodeIdentifier": "TuistRuntimeTests/greetingOnIOS27_3()",
+                  "name": "secondTargetIOS27_3",
+                  "nodeIdentifier": "ExtraTargetTests/secondTargetIOS27_3()",
                   "nodeType": "Test Case",
                   "result": "Failed",
                   "durationInSeconds": 0.02,
                   "children": [
                     { "name": "Simulated assertion failure", "nodeType": "Failure Message" }
                   ]
-                },
-                {
-                  "name": "unconstrainedTuistTest",
-                  "nodeIdentifier": "unconstrainedTuistTest()",
-                  "nodeType": "Test Case",
-                  "result": "Passed",
-                  "durationInSeconds": 0.01
                 }
               ]
             }
@@ -268,19 +491,20 @@ struct XcodebuildExecutorTests {
 
         let executor = XcodebuildExecutor(
             processRunner: runner,
-            catalogProvider: StaticCatalogProvider(catalog: catalog)
+            catalogProvider: StaticCatalogProvider(catalog: catalog),
+            destinationProvider: StaticDestinationProvider(eligibility: nil)
         )
 
         let config = SimphonyConfiguration(
-            container: .workspace(tuistWorkspace),
-            scheme: "TuistFixture-Workspace",
+            container: .project(Self.poc1ProjectPath),
+            scheme: "PoC1FixtureTests",
             missingRuntimePolicy: .skip,
-            outputDirectory: tempOut.path
+            outputDirectory: tempOut.path,
+            onlyTesting: ["PoC1FixtureExtraTests"]
         )
 
         let outcome = try await executor.execute(configuration: config)
         #expect(outcome.exitCode == .testFailure)
-        #expect(outcome.report.totals.passed == 2)
         #expect(outcome.report.totals.failed == 1)
         #expect(outcome.report.totals.missingRuntime == 1)
         #expect(FileManager.default.fileExists(atPath: tempOut.appendingPathComponent("plan.json").path))
@@ -290,40 +514,177 @@ struct XcodebuildExecutorTests {
         #expect(FileManager.default.fileExists(atPath: tempOut.appendingPathComponent("logs/ios-27.3.log").path))
     }
 
-    @Test("Stops before building when required runtime is missing under fail policy (exit 3)")
-    func missingRuntimeFailStopsBeforeBuild() async throws {
-        let tuistWorkspace = Self.repoRoot
-            .appendingPathComponent("Fixtures/TuistProject/TuistFixture.xcworkspace")
-            .path
-
-        guard FileManager.default.fileExists(atPath: tuistWorkspace) else {
-            return
-        }
-
+    @Test("Stops before running tests when an enabled test requires a missing runtime under fail policy (exit 3)")
+    func missingRuntimeFailStopsAfterValidation() async throws {
         let tempOut = FileManager.default.temporaryDirectory
             .appendingPathComponent("simphony-exec-fail3-\(UUID().uuidString)", isDirectory: true)
         defer { try? FileManager.default.removeItem(at: tempOut) }
 
         let catalog = makeCatalog(versions: [OSVersion(major: 27, minor: 3)])
-        let runner = RecordingMockProcessRunner { _, _ in
-            Issue.record("Should not launch xcodebuild when pre-flight missing runtime fails")
+        let enumJSON = """
+        {
+          "errors": [],
+          "values": [
+            {
+              "testPlan": "PoC1FixtureTests",
+              "enabledTests": [
+                { "identifier": "PoC1FixtureExtraTests/ExtraTargetTests/secondTargetIOS17()" },
+                { "identifier": "PoC1FixtureExtraTests/ExtraTargetTests/secondTargetIOS27_3()" }
+              ],
+              "disabledTests": []
+            }
+          ]
+        }
+        """
+
+        let runner = RecordingMockProcessRunner { _, args in
+            if args.contains("-enumerate-tests"),
+               let idx = args.firstIndex(of: "-test-enumeration-output-path"),
+               idx + 1 < args.count {
+                try Data(enumJSON.utf8).write(to: URL(fileURLWithPath: args[idx + 1]))
+                return ProcessOutput(exitCode: 0, stdout: Data(), stderr: Data())
+            }
             return ProcessOutput(exitCode: 0, stdout: Data(), stderr: Data())
         }
 
         let executor = XcodebuildExecutor(
             processRunner: runner,
-            catalogProvider: StaticCatalogProvider(catalog: catalog)
+            catalogProvider: StaticCatalogProvider(catalog: catalog),
+            destinationProvider: StaticDestinationProvider(eligibility: nil)
         )
 
         let config = SimphonyConfiguration(
-            container: .workspace(tuistWorkspace),
-            scheme: "TuistFixture-Workspace",
+            container: .project(Self.poc1ProjectPath),
+            scheme: "PoC1FixtureTests",
             missingRuntimePolicy: .fail,
-            outputDirectory: tempOut.path
+            outputDirectory: tempOut.path,
+            onlyTesting: ["PoC1FixtureExtraTests"]
         )
 
         let outcome = try await executor.execute(configuration: config)
         #expect(outcome.exitCode == .runtimeUnavailable)
-        #expect(runner.commands.isEmpty)
+        #expect(outcome.plan.validationMode == .validated)
+        let testRuns = runner.commands.filter {
+            $0.contains("test-without-building") && !$0.contains("-enumerate-tests")
+        }
+        #expect(testRuns.isEmpty)
+    }
+
+    @Test("Reconciles duplicate xcresult IDs without trapping and surfaces unexpected executed tests")
+    func reconcilesDuplicateAndUnexpectedXCResultCases() async throws {
+        let tempOut = FileManager.default.temporaryDirectory
+            .appendingPathComponent("simphony-exec-reconcile-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: tempOut) }
+
+        let catalog = makeCatalog(versions: [OSVersion(major: 27, minor: 3)])
+
+        let enumJSON = """
+        {
+          "errors": [],
+          "values": [
+            {
+              "testPlan": "PoC1FixtureTests",
+              "enabledTests": [
+                { "identifier": "PoC1FixtureExtraTests/ExtraTargetTests/secondTargetIOS27_3()" }
+              ],
+              "disabledTests": []
+            }
+          ]
+        }
+        """
+
+        // Two duplicate entries for the scheduled test (Passed + Failed) AND one unexpected extra test.
+        let xcresultJSON = """
+        {
+          "testNodes": [
+            {
+              "name": "PoC1FixtureExtraTests",
+              "nodeType": "Unit test bundle",
+              "children": [
+                {
+                  "name": "secondTargetIOS27_3",
+                  "nodeIdentifier": "ExtraTargetTests/secondTargetIOS27_3()",
+                  "nodeType": "Test Case",
+                  "result": "Passed",
+                  "durationInSeconds": 0.10
+                },
+                {
+                  "name": "secondTargetIOS27_3",
+                  "nodeIdentifier": "ExtraTargetTests/secondTargetIOS27_3()",
+                  "nodeType": "Test Case",
+                  "result": "Failed",
+                  "durationInSeconds": 0.20,
+                  "children": [
+                    { "name": "Second repetition failed", "nodeType": "Failure Message" }
+                  ]
+                },
+                {
+                  "name": "unexpectedExtraTest",
+                  "nodeIdentifier": "ExtraTargetTests/unexpectedExtraTest()",
+                  "nodeType": "Test Case",
+                  "result": "Passed",
+                  "durationInSeconds": 0.05
+                }
+              ]
+            }
+          ]
+        }
+        """
+
+        let runner = RecordingMockProcessRunner { executable, args in
+            if executable.hasSuffix("xcrun"), args.first == "xcresulttool" {
+                return ProcessOutput(exitCode: 0, stdout: Data(xcresultJSON.utf8), stderr: Data())
+            }
+            if args.contains("-enumerate-tests"),
+               let idx = args.firstIndex(of: "-test-enumeration-output-path"),
+               idx + 1 < args.count {
+                try Data(enumJSON.utf8).write(to: URL(fileURLWithPath: args[idx + 1]))
+                return ProcessOutput(exitCode: 0, stdout: Data(), stderr: Data())
+            }
+            if args.first == "test-without-building",
+               let idx = args.firstIndex(of: "-resultBundlePath"),
+               idx + 1 < args.count {
+                try FileManager.default.createDirectory(
+                    at: URL(fileURLWithPath: args[idx + 1]),
+                    withIntermediateDirectories: true
+                )
+                return ProcessOutput(exitCode: 65, stdout: Data(), stderr: Data())
+            }
+            return ProcessOutput(exitCode: 0, stdout: Data(), stderr: Data())
+        }
+
+        let executor = XcodebuildExecutor(
+            processRunner: runner,
+            catalogProvider: StaticCatalogProvider(catalog: catalog),
+            destinationProvider: StaticDestinationProvider(eligibility: nil)
+        )
+
+        let config = SimphonyConfiguration(
+            container: .project(Self.poc1ProjectPath),
+            scheme: "PoC1FixtureTests",
+            outputDirectory: tempOut.path,
+            onlyTesting: ["PoC1FixtureExtraTests/ExtraTargetTests/secondTargetIOS27_3()"]
+        )
+
+        let outcome = try await executor.execute(configuration: config)
+        #expect(outcome.exitCode == .testFailure)
+        #expect(outcome.report.totals.failed == 1)
+        #expect(outcome.report.totals.passed == 1)
+
+        let scheduledRecord = try #require(
+            outcome.report.tests.first { $0.identifier == "PoC1FixtureExtraTests/ExtraTargetTests/secondTargetIOS27_3()" }
+        )
+        #expect(scheduledRecord.status == .failed)
+        #expect(abs(scheduledRecord.durationSeconds - 0.30) < 0.001)
+        #expect(scheduledRecord.diagnostics == ["Second repetition failed"])
+
+        let unexpectedRecord = try #require(
+            outcome.report.tests.first { $0.identifier == "PoC1FixtureExtraTests/ExtraTargetTests/unexpectedExtraTest()" }
+        )
+        #expect(unexpectedRecord.status == .passed)
+        #expect(unexpectedRecord.requestedConstraints == ["unexpected"])
+
+        #expect(outcome.report.warnings.contains { $0.contains("Duplicate xcresult entries") })
+        #expect(outcome.report.warnings.contains { $0.contains("Unexpected test") })
     }
 }

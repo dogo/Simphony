@@ -11,15 +11,24 @@ public struct ExecutionPlanner: Sendable {
     public func plan(
         discovery: DiscoveryReport,
         catalog: SimulatorCatalog,
-        configuration: SimphonyConfiguration
+        configuration: SimphonyConfiguration,
+        eligibleDeviceUDIDs: Set<String>? = nil
     ) throws -> ExecutionPlan {
         let filteredTests = applyTestFilters(
             discovery.tests,
             onlyTesting: configuration.onlyTesting,
             skipTesting: configuration.skipTesting
         )
+        let relevantDiagnostics = filterDiagnostics(
+            discovery.diagnostics,
+            allTests: discovery.tests,
+            filteredTests: filteredTests,
+            onlyTesting: configuration.onlyTesting,
+            skipTesting: configuration.skipTesting
+        )
+        let hasRelevantDiscoveryErrors = relevantDiagnostics.contains { $0.severity == .error }
 
-        if filteredTests.isEmpty && !discovery.hasErrors {
+        if filteredTests.isEmpty && !hasRelevantDiscoveryErrors {
             throw ConfigurationError.emptySelectionAfterFilters
         }
 
@@ -40,7 +49,8 @@ public struct ExecutionPlanner: Sendable {
                 in: catalog,
                 allowedRuntimes: configuration.runtimeFilters.isEmpty ? nil : configuration.runtimeFilters,
                 requestedDevice: configuration.requestedDevice,
-                preferredDevices: configuration.preferredDevices
+                preferredDevices: configuration.preferredDevices,
+                eligibleDeviceUDIDs: eligibleDeviceUDIDs
             )
             implicitDefaultSimulator = selected
             resolvedDefaultDescription = selected.map { "\($0.runtime.platform) \($0.runtime.version) (implicit)" }
@@ -87,7 +97,8 @@ public struct ExecutionPlanner: Sendable {
                         for: requirement,
                         in: catalog,
                         requestedDevice: configuration.requestedDevice,
-                        preferredDevices: configuration.preferredDevices
+                        preferredDevices: configuration.preferredDevices,
+                        eligibleDeviceUDIDs: eligibleDeviceUDIDs
                     ) {
                         if seenRuntimeIDs.insert(selected.runtime.identifier).inserted {
                             scheduledDestinations.append(selected)
@@ -117,18 +128,21 @@ public struct ExecutionPlanner: Sendable {
                         activeVersions = [explicitDefault]
                     }
 
-                    for version in activeVersions {
-                        if let selected = selector.select(
-                            for: version,
+                    if !activeVersions.isEmpty {
+                        if let selected = selector.selectLatestAvailable(
                             in: catalog,
+                            allowedRuntimes: activeVersions,
                             requestedDevice: configuration.requestedDevice,
-                            preferredDevices: configuration.preferredDevices
+                            preferredDevices: configuration.preferredDevices,
+                            eligibleDeviceUDIDs: eligibleDeviceUDIDs
                         ) {
                             if seenRuntimeIDs.insert(selected.runtime.identifier).inserted {
                                 scheduledDestinations.append(selected)
                             }
                         } else {
-                            let label = version.description
+                            let label = activeVersions.count == 1
+                                ? activeVersions[0].description
+                                : activeVersions.map(\.description).joined(separator: ", ")
                             if !missingConstraints.contains(label) {
                                 missingConstraints.append(label)
                             }
@@ -193,7 +207,7 @@ public struct ExecutionPlanner: Sendable {
             )
         }
 
-        if totalScheduledOrMissing == 0, !discovery.hasErrors {
+        if totalScheduledOrMissing == 0, !hasRelevantDiscoveryErrors {
             throw ConfigurationError.emptySelectionAfterFilters
         }
 
@@ -233,8 +247,55 @@ public struct ExecutionPlanner: Sendable {
             groups: groups,
             entries: entries.sorted { $0.identifier < $1.identifier },
             missingRequirements: missingRequirements,
-            diagnostics: discovery.diagnostics
+            diagnostics: relevantDiagnostics
         )
+    }
+
+    private func filterDiagnostics(
+        _ diagnostics: [DiscoveryDiagnostic],
+        allTests: [DiscoveredTest],
+        filteredTests: [DiscoveredTest],
+        onlyTesting: [String],
+        skipTesting: [String]
+    ) -> [DiscoveryDiagnostic] {
+        guard !onlyTesting.isEmpty || !skipTesting.isEmpty else {
+            return diagnostics
+        }
+
+        return diagnostics.filter { diagnostic in
+            guard let scope = diagnostic.scopeIdentifier else {
+                return true
+            }
+            if !onlyTesting.isEmpty {
+                let matched = onlyTesting.contains { filter in
+                    matchesFilter(identifier: scope, filter: filter)
+                        || matchesFilter(identifier: filter, filter: scope)
+                }
+                if !matched {
+                    return false
+                }
+            }
+            if !skipTesting.isEmpty {
+                let excluded = skipTesting.contains { filter in
+                    matchesFilter(identifier: scope, filter: filter)
+                }
+                if excluded {
+                    return false
+                }
+            }
+            // If static discovery had tests under this suite/test scope and every single one was filtered out,
+            // drop the scoped diagnostic so excluded suites do not contaminate the active selection.
+            let hadTestsInScope = allTests.contains { matchesFilter(identifier: $0.identifier, filter: scope) }
+            if hadTestsInScope {
+                let hasRemainingTestsInScope = filteredTests.contains {
+                    matchesFilter(identifier: $0.identifier, filter: scope)
+                }
+                if !hasRemainingTestsInScope {
+                    return false
+                }
+            }
+            return true
+        }
     }
 
     private func applyTestFilters(

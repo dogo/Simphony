@@ -17,9 +17,25 @@ permissions:
 jobs:
   verify:
     runs-on: macos-15
+    outputs:
+      sha: ${{ steps.ref.outputs.sha }}
+      tag: ${{ steps.ref.outputs.tag }}
+      version: ${{ steps.ref.outputs.version }}
     steps:
-      - name: Checkout
+      - name: Checkout exact release ref
         uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.tag || github.ref }}
+
+      - name: Record verified commit SHA and tag
+        id: ref
+        run: |
+          TAG="${{ inputs.tag || github.ref_name }}"
+          VERSION="${TAG#v}"
+          SHA="$(git rev-parse HEAD)"
+          echo "sha=${SHA}" >> "${GITHUB_OUTPUT}"
+          echo "tag=${TAG}" >> "${GITHUB_OUTPUT}"
+          echo "version=${VERSION}" >> "${GITHUB_OUTPUT}"
 
       - name: Test Simphony library package
         run: swift test
@@ -31,29 +47,21 @@ jobs:
     needs: verify
     runs-on: macos-15
     outputs:
-      tag: ${{ steps.meta.outputs.tag }}
-      version: ${{ steps.meta.outputs.version }}
+      tag: ${{ needs.verify.outputs.tag }}
+      version: ${{ needs.verify.outputs.version }}
     steps:
-      - name: Checkout
+      - name: Checkout verified commit SHA
         uses: actions/checkout@v7
         with:
-          ref: ${{ inputs.tag || github.ref }}
-
-      - name: Resolve release tag and version
-        id: meta
-        run: |
-          TAG="${{ inputs.tag || github.ref_name }}"
-          VERSION="${TAG#v}"
-          echo "tag=${TAG}" >> "${GITHUB_OUTPUT}"
-          echo "version=${VERSION}" >> "${GITHUB_OUTPUT}"
+          ref: ${{ needs.verify.outputs.sha }}
 
       - name: Build and package universal + per-arch macOS archives
-        run: ./scripts/package-release.sh "${{ steps.meta.outputs.version }}" --output dist --arch-mode universal
+        run: ./scripts/package-release.sh "${{ needs.verify.outputs.version }}" --output dist --arch-mode universal
 
       - name: Extract changelog notes
         id: notes
         run: |
-          VERSION="${{ steps.meta.outputs.version }}"
+          VERSION="${{ needs.verify.outputs.version }}"
           awk -v ver="${VERSION}" '
             $0 ~ "^## \\[" ver "\\]" { found=1; next }
             /^## \[/ && found { exit }
@@ -68,8 +76,8 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          TAG="${{ steps.meta.outputs.tag }}"
-          VERSION="${{ steps.meta.outputs.version }}"
+          TAG="${{ needs.verify.outputs.tag }}"
+          VERSION="${{ needs.verify.outputs.version }}"
 
           if gh release view "${TAG}" >/dev/null 2>&1; then
             gh release upload "${TAG}" \

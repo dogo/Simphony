@@ -128,11 +128,13 @@ struct ReportingAndXCResultTests {
                 ),
             ],
             missingRequirements: [],
+            warnings: ["[warning:uncorrelatedInventoryTest] Skipped XCTest entry 'AppTests/LegacySnapshotTestCase'."],
             errors: []
         )
 
         #expect(report.totals.passed == 1)
         #expect(report.totals.failed == 1)
+        #expect(report.warnings.count == 1)
 
         let junit = JUnitReportFormatter().format(report)
         #expect(junit.contains(#"name="AppTests [iOS 17.0.0]""#))
@@ -145,6 +147,8 @@ struct ReportingAndXCResultTests {
         #expect(console.contains("iOS 17.0 (17.0.0)"))
         #expect(console.contains("iOS 27.3 (27.3.0)"))
         #expect(console.contains("Failed Tests (1):"))
+        #expect(console.contains("Warnings (1):"))
+        #expect(console.contains("LegacySnapshotTestCase"))
         #expect(console.contains("exit code 1"))
 
         let roundTripped = try JSONDecoder().decode(SimphonyReport.self, from: report.encodePrettyJSON())

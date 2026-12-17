@@ -174,7 +174,8 @@ private final class TestSyntaxVisitor: SyntaxVisitor {
         typePathStack.append(contentsOf: components)
 
         if let suiteAttr = findAttribute(named: "Suite", in: node.attributes) {
-            let parsed = parseRuntimeTraits(from: suiteAttr)
+            let scope = currentSuiteScopeIdentifier()
+            let parsed = parseRuntimeTraits(from: suiteAttr, scopeIdentifier: scope)
             if !parsed.constraints.isEmpty || parsed.hadInvalidTrait {
                 suites.append(
                     ScannedSuite(
@@ -203,7 +204,8 @@ private final class TestSyntaxVisitor: SyntaxVisitor {
         }
 
         let signature = buildFunctionSignature(for: node)
-        let parsed = parseRuntimeTraits(from: testAttr)
+        let testScope = currentTestScopeIdentifier(signature: signature)
+        let parsed = parseRuntimeTraits(from: testAttr, scopeIdentifier: testScope)
         let isParameterized = hasArgumentsParameter(in: testAttr)
 
         tests.append(
@@ -226,7 +228,8 @@ private final class TestSyntaxVisitor: SyntaxVisitor {
     private func enterType(name: String, attributes: AttributeListSyntax, node: Syntax) {
         typePathStack.append(name)
         if let suiteAttr = findAttribute(named: "Suite", in: attributes) {
-            let parsed = parseRuntimeTraits(from: suiteAttr)
+            let scope = currentSuiteScopeIdentifier()
+            let parsed = parseRuntimeTraits(from: suiteAttr, scopeIdentifier: scope)
             suites.append(
                 ScannedSuite(
                     targetName: targetName,
@@ -289,7 +292,21 @@ private final class TestSyntaxVisitor: SyntaxVisitor {
         var hadInvalidTrait = false
     }
 
-    private func parseRuntimeTraits(from attribute: AttributeSyntax) -> ParsedTraits {
+    private func currentSuiteScopeIdentifier() -> String {
+        if typePathStack.isEmpty {
+            return targetName
+        }
+        return "\(targetName)/\(typePathStack.joined(separator: "/"))"
+    }
+
+    private func currentTestScopeIdentifier(signature: String) -> String {
+        if typePathStack.isEmpty {
+            return "\(targetName)/\(signature)"
+        }
+        return "\(targetName)/\(typePathStack.joined(separator: "/"))/\(signature)"
+    }
+
+    private func parseRuntimeTraits(from attribute: AttributeSyntax, scopeIdentifier: String) -> ParsedTraits {
         var result = ParsedTraits()
         guard case let .argumentList(argList) = attribute.arguments else {
             return result
@@ -303,7 +320,7 @@ private final class TestSyntaxVisitor: SyntaxVisitor {
                 continue
             }
 
-            if let constraint = parseRuntimeCall(call) {
+            if let constraint = parseRuntimeCall(call, scopeIdentifier: scopeIdentifier) {
                 result.constraints.append(constraint)
             } else {
                 result.hadInvalidTrait = true
@@ -329,7 +346,7 @@ private final class TestSyntaxVisitor: SyntaxVisitor {
             || baseName == "Testing.ConditionTrait"
     }
 
-    private func parseRuntimeCall(_ call: FunctionCallExprSyntax) -> RuntimeConstraint? {
+    private func parseRuntimeCall(_ call: FunctionCallExprSyntax, scopeIdentifier: String) -> RuntimeConstraint? {
         let relevantArgs = call.arguments.filter { $0.label?.text != "sourceLocation" }
         guard !relevantArgs.isEmpty else {
             diagnostics.append(
@@ -337,7 +354,8 @@ private final class TestSyntaxVisitor: SyntaxVisitor {
                     severity: .error,
                     code: .invalidRuntimeArgument,
                     message: "Empty '.runtime()' trait is not valid; specify at least one runtime version.",
-                    location: position(of: Syntax(call))
+                    location: position(of: Syntax(call)),
+                    scopeIdentifier: scopeIdentifier
                 )
             )
             return nil
@@ -353,7 +371,8 @@ private final class TestSyntaxVisitor: SyntaxVisitor {
                         severity: .error,
                         code: .invalidRuntimeArgument,
                         message: "Unexpected argument label '\(label.text):' in '.runtime(...)'.",
-                        location: position(of: Syntax(arg))
+                        location: position(of: Syntax(arg)),
+                        scopeIdentifier: scopeIdentifier
                     )
                 )
                 hadError = true
@@ -367,21 +386,22 @@ private final class TestSyntaxVisitor: SyntaxVisitor {
                             severity: .error,
                             code: .invalidRuntimeArgument,
                             message: "Empty array in '.runtime([])' is not valid.",
-                            location: position(of: Syntax(arrayExpr))
+                            location: position(of: Syntax(arrayExpr)),
+                            scopeIdentifier: scopeIdentifier
                         )
                     )
                     hadError = true
                     continue
                 }
                 for element in arrayExpr.elements {
-                    if let version = parseVersionExpression(element.expression) {
+                    if let version = parseVersionExpression(element.expression, scopeIdentifier: scopeIdentifier) {
                         versions.append(version)
                     } else {
                         hadError = true
                     }
                 }
             } else {
-                if let version = parseVersionExpression(arg.expression) {
+                if let version = parseVersionExpression(arg.expression, scopeIdentifier: scopeIdentifier) {
                     versions.append(version)
                 } else {
                     hadError = true
@@ -392,7 +412,7 @@ private final class TestSyntaxVisitor: SyntaxVisitor {
         return hadError ? nil : RuntimeConstraint(versions)
     }
 
-    private func parseVersionExpression(_ expr: ExprSyntax) -> RuntimeVersion? {
+    private func parseVersionExpression(_ expr: ExprSyntax, scopeIdentifier: String) -> RuntimeVersion? {
         guard let call = expr.as(FunctionCallExprSyntax.self),
               let member = call.calledExpression.as(MemberAccessExprSyntax.self)
         else {
@@ -401,7 +421,8 @@ private final class TestSyntaxVisitor: SyntaxVisitor {
                     severity: .error,
                     code: .dynamicRuntimeExpression,
                     message: "Runtime expression '\(expr.trimmedDescription)' cannot be statically interpreted by Simphony CLI. Use literal '.iOS(major[, minor[, patch]])' expressions.",
-                    location: position(of: Syntax(expr))
+                    location: position(of: Syntax(expr)),
+                    scopeIdentifier: scopeIdentifier
                 )
             )
             return nil
@@ -418,7 +439,8 @@ private final class TestSyntaxVisitor: SyntaxVisitor {
                         severity: .error,
                         code: .dynamicRuntimeExpression,
                         message: "Runtime expression '\(expr.trimmedDescription)' cannot be statically interpreted by Simphony CLI.",
-                        location: position(of: Syntax(expr))
+                        location: position(of: Syntax(expr)),
+                        scopeIdentifier: scopeIdentifier
                     )
                 )
                 return nil
@@ -432,7 +454,8 @@ private final class TestSyntaxVisitor: SyntaxVisitor {
                     severity: .error,
                     code: .invalidRuntimeArgument,
                     message: "Unsupported runtime platform '.\(platformName)' in MVP. Only '.iOS(...)' is supported.",
-                    location: position(of: Syntax(expr))
+                    location: position(of: Syntax(expr)),
+                    scopeIdentifier: scopeIdentifier
                 )
             )
             return nil
@@ -445,7 +468,8 @@ private final class TestSyntaxVisitor: SyntaxVisitor {
                     severity: .error,
                     code: .invalidRuntimeArgument,
                     message: "Expected 1 to 3 integer version components in '\(expr.trimmedDescription)'.",
-                    location: position(of: Syntax(expr))
+                    location: position(of: Syntax(expr)),
+                    scopeIdentifier: scopeIdentifier
                 )
             )
             return nil
@@ -459,7 +483,8 @@ private final class TestSyntaxVisitor: SyntaxVisitor {
                         severity: .error,
                         code: .invalidRuntimeArgument,
                         message: "Unexpected label '\(label.text):' in '\(expr.trimmedDescription)'.",
-                        location: position(of: Syntax(arg))
+                        location: position(of: Syntax(arg)),
+                        scopeIdentifier: scopeIdentifier
                     )
                 )
                 return nil
@@ -472,7 +497,8 @@ private final class TestSyntaxVisitor: SyntaxVisitor {
                         severity: .error,
                         code: .dynamicRuntimeExpression,
                         message: "Version component '\(arg.expression.trimmedDescription)' must be a non-negative integer literal.",
-                        location: position(of: Syntax(arg))
+                        location: position(of: Syntax(arg)),
+                        scopeIdentifier: scopeIdentifier
                     )
                 )
                 return nil

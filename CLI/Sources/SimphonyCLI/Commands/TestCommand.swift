@@ -23,10 +23,16 @@ struct TestCommand: AsyncParsableCommand {
                     scheme: config.scheme
                 )
                 let catalog = try await SimctlClient().loadCatalog()
+                let eligibility = try? await SchemeDestinationResolver().eligibleDestinations(
+                    container: config.container,
+                    scheme: config.scheme,
+                    configuration: config.buildConfiguration
+                )
                 let plan = try ExecutionPlanner().plan(
                     discovery: discovery,
                     catalog: catalog,
-                    configuration: config
+                    configuration: config,
+                    eligibleDeviceUDIDs: eligibility?.compatibleSimulatorUDIDs
                 )
 
                 print(PlanMatrixFormatter().format(plan))

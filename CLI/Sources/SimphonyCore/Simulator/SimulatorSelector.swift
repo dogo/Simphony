@@ -7,12 +7,15 @@ public struct SimulatorSelector: Sendable {
     /// that has a compatible available simulator according to deterministic device preference:
     /// 1. `requestedDevice` (exact name)
     /// 2. `preferredDevices` (in configured order)
-    /// 3. First compatible iPhone sorted deterministically by name, then UDID.
+    /// 3. First compatible iPhone sorted deterministically by name, then UDID
+    /// 4. If `eligibleDeviceUDIDs` is provided (scheme-filtered, e.g. iPad-only app) and no eligible iPhones exist,
+    ///    falls back to the first deterministic eligible simulator.
     public func select(
         for constraint: RuntimeVersion,
         in catalog: SimulatorCatalog,
         requestedDevice: String? = nil,
-        preferredDevices: [String] = []
+        preferredDevices: [String] = [],
+        eligibleDeviceUDIDs: Set<String>? = nil
     ) -> SelectedSimulator? {
         let matchingRuntimes = catalog.runtimes
             .filter { $0.isAvailable && constraint.matches(platform: $0.platform, version: $0.version) }
@@ -28,7 +31,8 @@ public struct SimulatorSelector: Sendable {
                 for: runtime,
                 in: catalog,
                 requestedDevice: requestedDevice,
-                preferredDevices: preferredDevices
+                preferredDevices: preferredDevices,
+                eligibleDeviceUDIDs: eligibleDeviceUDIDs
             ) {
                 return SelectedSimulator(runtime: runtime, device: device)
             }
@@ -38,12 +42,13 @@ public struct SimulatorSelector: Sendable {
     }
 
     /// Selects the latest available iOS runtime with a compatible simulator,
-    /// optionally constrained by a `--runtime` filter list.
+    /// optionally constrained by an allowed runtime list and scheme-eligible simulator UDIDs.
     public func selectLatestAvailable(
         in catalog: SimulatorCatalog,
         allowedRuntimes: [RuntimeVersion]? = nil,
         requestedDevice: String? = nil,
-        preferredDevices: [String] = []
+        preferredDevices: [String] = [],
+        eligibleDeviceUDIDs: Set<String>? = nil
     ) -> SelectedSimulator? {
         let candidates = catalog.runtimes
             .filter { runtime in
@@ -67,7 +72,8 @@ public struct SimulatorSelector: Sendable {
                 for: runtime,
                 in: catalog,
                 requestedDevice: requestedDevice,
-                preferredDevices: preferredDevices
+                preferredDevices: preferredDevices,
+                eligibleDeviceUDIDs: eligibleDeviceUDIDs
             ) {
                 return SelectedSimulator(runtime: runtime, device: device)
             }
@@ -80,10 +86,19 @@ public struct SimulatorSelector: Sendable {
         for runtime: InstalledRuntime,
         in catalog: SimulatorCatalog,
         requestedDevice: String? = nil,
-        preferredDevices: [String] = []
+        preferredDevices: [String] = [],
+        eligibleDeviceUDIDs: Set<String>? = nil
     ) -> InstalledDevice? {
         let availableDevices = catalog.devices
-            .filter { $0.isAvailable && $0.runtimeIdentifier == runtime.identifier }
+            .filter { device in
+                guard device.isAvailable, device.runtimeIdentifier == runtime.identifier else {
+                    return false
+                }
+                if let eligibleDeviceUDIDs {
+                    return eligibleDeviceUDIDs.contains(device.udid)
+                }
+                return true
+            }
             .sorted { lhs, rhs in
                 if lhs.name != rhs.name {
                     return lhs.name < rhs.name
@@ -106,7 +121,8 @@ public struct SimulatorSelector: Sendable {
         }
 
         let deviceTypesByID = Dictionary(
-            uniqueKeysWithValues: catalog.deviceTypes.map { ($0.identifier, $0) }
+            catalog.deviceTypes.map { ($0.identifier, $0) },
+            uniquingKeysWith: { first, _ in first }
         )
 
         let compatibleIPhones = availableDevices.filter { device in
@@ -118,6 +134,15 @@ public struct SimulatorSelector: Sendable {
             return device.name.hasPrefix("iPhone")
         }
 
-        return compatibleIPhones.first
+        if let iphone = compatibleIPhones.first {
+            return iphone
+        }
+
+        // For scheme-filtered destinations (e.g. iPad-only apps), allow deterministic fallback to eligible non-iPhone simulators.
+        if eligibleDeviceUDIDs != nil {
+            return availableDevices.first
+        }
+
+        return nil
     }
 }

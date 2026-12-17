@@ -92,15 +92,18 @@ struct ProjectResolverFixtureTests {
         #expect(byID["PoC1FixtureTests/freeFunctionOnIOS27_3()"]?.effectiveConstraint == RuntimeConstraint(.iOS(27, 3)))
     }
 
-    @Test("Resolves Tuist-generated workspace when generated on disk")
-    func resolvesTuistWorkspaceFixtureIfPresent() throws {
-        let workspacePath = Self.repoRoot
+    private static var tuistWorkspacePath: String {
+        repoRoot
             .appendingPathComponent("Fixtures/TuistProject/TuistFixture.xcworkspace")
             .path
+    }
 
-        guard FileManager.default.fileExists(atPath: workspacePath) else {
-            return
-        }
+    @Test(
+        "Resolves Tuist-generated workspace when generated on disk",
+        .enabled(if: FileManager.default.fileExists(atPath: tuistWorkspacePath), "Tuist fixture workspace not generated on disk")
+    )
+    func resolvesTuistWorkspaceFixtureIfPresent() throws {
+        let workspacePath = Self.tuistWorkspacePath
 
         let inventory = XcodeTestInventory(
             testPlans: ["TuistFixture-Workspace"],

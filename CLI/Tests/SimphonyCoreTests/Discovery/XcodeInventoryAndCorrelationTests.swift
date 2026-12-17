@@ -147,4 +147,41 @@ struct XcodeInventoryAndCorrelationTests {
         let warnings = validated.diagnostics.filter { $0.severity == .warning }
         #expect(warnings.count == 2)
     }
+
+    @Test("Drops static diagnostics of tests disabled or excluded from authoritative Xcode inventory")
+    func dropsDiagnosticsOfExcludedInventoryTests() {
+        let source = """
+        import Simphony
+        import Testing
+
+        struct MixedSuite {
+            @Test(.runtime(.iOS(27)))
+            func enabledHealthy() {}
+
+            @Test(.runtime(.iOS(17)), .runtime(.iOS(27)))
+            func disabledImpossible() {}
+
+            @Test(.runtime(dynamicVar))
+            func compiledOutDynamic() {}
+        }
+        """
+
+        let scan = scanner.scan(source: source, filePath: "/Tests/Mixed.swift", targetName: "AppTests")
+        let staticResult = resolver.resolve(from: scan)
+
+        // Provisional discovery sees both errors.
+        let provisional = correlator.correlate(staticResult: staticResult, inventory: nil)
+        #expect(provisional.hasErrors)
+
+        // Validated inventory enables only enabledHealthy(); disabledImpossible() is in disabledTests and compiledOutDynamic() is absent (#if).
+        let inventory = XcodeTestInventory(
+            testPlans: ["AppTests"],
+            enabledIdentifiers: ["AppTests/MixedSuite/enabledHealthy()"],
+            disabledIdentifiers: ["AppTests/MixedSuite/disabledImpossible()"]
+        )
+
+        let validated = correlator.correlate(staticResult: staticResult, inventory: inventory)
+        #expect(!validated.hasErrors)
+        #expect(validated.tests.map(\.identifier) == ["AppTests/MixedSuite/enabledHealthy()"])
+    }
 }

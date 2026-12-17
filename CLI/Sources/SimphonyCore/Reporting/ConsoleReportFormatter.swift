@@ -39,6 +39,14 @@ public struct ConsoleReportFormatter: Sendable {
             }
         }
 
+        if !report.warnings.isEmpty {
+            lines.append("")
+            lines.append("Warnings (\(report.warnings.count)):")
+            for warning in report.warnings {
+                lines.append("  ! \(warning)")
+            }
+        }
+
         if !report.errors.isEmpty {
             lines.append("")
             lines.append("Errors:")

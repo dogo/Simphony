@@ -85,7 +85,8 @@ public struct TraitResolver: Sendable {
                             severity: .error,
                             code: .emptyRuntimeIntersection,
                             message: "Test '\(test.canonicalIdentifier)' has an empty runtime intersection: \(chainDescription).",
-                            location: test.location
+                            location: test.location,
+                            scopeIdentifier: test.canonicalIdentifier
                         )
                     )
                 }

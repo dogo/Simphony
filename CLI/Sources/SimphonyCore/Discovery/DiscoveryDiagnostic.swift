@@ -40,17 +40,20 @@ public struct DiscoveryDiagnostic: Sendable, Hashable, Codable, CustomStringConv
     public let code: DiscoveryDiagnosticCode
     public let message: String
     public let location: SourcePosition?
+    public let scopeIdentifier: String?
 
     public init(
         severity: DiagnosticSeverity,
         code: DiscoveryDiagnosticCode,
         message: String,
-        location: SourcePosition? = nil
+        location: SourcePosition? = nil,
+        scopeIdentifier: String? = nil
     ) {
         self.severity = severity
         self.code = code
         self.message = message
         self.location = location
+        self.scopeIdentifier = scopeIdentifier
     }
 
     public var description: String {
