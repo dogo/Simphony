@@ -148,4 +148,39 @@ struct SimphonyCLITests {
         #expect(stdout.contains("test-without-building"))
         #expect(stdout.contains("'/tmp/simphony path with spaces/tmp/DerivedData'"))
     }
+
+    @Test("Plan refuses to overwrite plan.json when output directory is locked by an active run")
+    func planRespectsOutputDirectoryLock() async throws {
+        let binary = try Self.findSimphonyBinary()
+        let projectPath = Self.repoRoot
+            .appendingPathComponent("Fixtures/XcodeProject/PoC1Fixture.xcodeproj")
+            .path
+
+        let tempOut = FileManager.default.temporaryDirectory
+            .appendingPathComponent("simphony-plan-lock-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tempOut, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempOut) }
+
+        let sentinelPlan = tempOut.appendingPathComponent("plan.json")
+        try Data("{\"sentinel\":true}\n".utf8).write(to: sentinelPlan)
+
+        let heldLock = try OutputDirectoryLock.acquire(in: tempOut)
+        defer { heldLock.release() }
+
+        let output = try await SystemProcessRunner().run(
+            executable: binary.path,
+            arguments: [
+                "plan",
+                "--project", projectPath,
+                "--scheme", "PoC1FixtureTests",
+                "--only-testing", "PoC1FixtureTests/TopLevelRuntimeTests/unconstrainedRunsEverywhere()",
+                "--output", tempOut.path,
+            ]
+        )
+
+        #expect(output.exitCode == SimphonyExitCode.executionFailure.rawValue)
+        #expect(output.stderrString.contains("Lock error"))
+        let contentAfter = try String(contentsOf: sentinelPlan, encoding: .utf8)
+        #expect(contentAfter == "{\"sentinel\":true}\n")
+    }
 }

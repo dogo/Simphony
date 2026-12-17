@@ -23,6 +23,7 @@ public struct SourcePosition: Sendable, Hashable, Codable, CustomStringConvertib
 
 public enum DiscoveryDiagnosticCode: String, Sendable, Hashable, Codable {
     case dynamicRuntimeExpression
+    case indirectRuntimeTrait
     case invalidRuntimeArgument
     case emptyRuntimeIntersection
     case unresolvedSourceFile

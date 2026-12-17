@@ -1,3 +1,4 @@
+import Foundation
 import SimphonyCore
 import SimphonyModel
 import Testing
@@ -121,5 +122,227 @@ struct SwiftSyntaxAndTraitResolverTests {
         #expect(errorCodes.count == 4)
         #expect(errorCodes.filter { $0 == .dynamicRuntimeExpression }.count == 3)
         #expect(errorCodes.filter { $0 == .invalidRuntimeArgument }.count == 1)
+    }
+
+    @Test("Rejects indirect .runtime(...) traits via constants, helpers, extensions, and ternaries without rejecting standard Swift Testing traits")
+    func rejectsIndirectRuntimeTraitsAndAllowsStandardTraits() throws {
+        let source = """
+        import Simphony
+        import Testing
+
+        let supported: ConditionTrait = .runtime(.iOS(17), .iOS(27))
+        let standardEnabled: ConditionTrait = .enabled(if: true)
+
+        func legacyHelper() -> ConditionTrait {
+            .runtime(.iOS(17))
+        }
+
+        extension Trait where Self == ConditionTrait {
+            static var legacyExtension: Self {
+                .runtime(.iOS(17))
+            }
+        }
+
+        struct IndirectSuite {
+            @Test(supported)
+            func constantIndirect() {}
+
+            @Test(legacyHelper())
+            func helperIndirect() {}
+
+            @Test(.legacyExtension)
+            func extensionIndirect() {}
+
+            @Test(true ? .runtime(.iOS(17)) : .runtime(.iOS(27)))
+            func ternaryIndirect() {}
+
+            @Test("Allowed display name", .disabled("WIP"), .tags(.smoke), standardEnabled)
+            func healthyStandardTraits() {}
+        }
+        """
+
+        let scan = scanner.scan(source: source, filePath: "/Tests/IndirectSuite.swift", targetName: "AppTests")
+        let indirectErrors = scan.diagnostics.filter { $0.code == .indirectRuntimeTrait && $0.severity == .error }
+        #expect(indirectErrors.count == 4)
+
+        let scopes = Set(indirectErrors.compactMap(\.scopeIdentifier))
+        #expect(scopes == [
+            "AppTests/IndirectSuite/constantIndirect()",
+            "AppTests/IndirectSuite/helperIndirect()",
+            "AppTests/IndirectSuite/extensionIndirect()",
+            "AppTests/IndirectSuite/ternaryIndirect()",
+        ])
+
+        // Also verify cross-file indirect detection across files in the same target.
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("simphony-indirect-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let traitsFile = tempDir.appendingPathComponent("Traits.swift")
+        let testsFile = tempDir.appendingPathComponent("NavigationTests.swift")
+        try "import Simphony\nimport Testing\nlet crossFileSupported: ConditionTrait = .runtime(.iOS(17), .iOS(27))\n"
+            .write(to: traitsFile, atomically: true, encoding: .utf8)
+        try "import Testing\nstruct NavTests {\n    @Test(crossFileSupported)\n    func testNavigation() {}\n}\n"
+            .write(to: testsFile, atomically: true, encoding: .utf8)
+
+        let crossFileScan = try scanner.scan(filePaths: [traitsFile.path, testsFile.path], targetName: "AppTests")
+        let crossFileErrors = crossFileScan.diagnostics.filter { $0.code == .indirectRuntimeTrait }
+        #expect(crossFileErrors.count == 1)
+        #expect(crossFileErrors.first?.scopeIdentifier == "AppTests/NavTests/testNavigation()")
+    }
+
+    @Test("Propagates transitive indirect runtime aliases and delegating helpers within and across files")
+    func propagatesTransitiveIndirectRuntimeTraits() throws {
+        let source = """
+        import Simphony
+        import Testing
+
+        let supported: ConditionTrait = .runtime(.iOS(17), .iOS(27))
+        let supportedAlias: ConditionTrait = supported
+        let deepAlias: ConditionTrait = supportedAlias
+
+        func baseHelper() -> ConditionTrait {
+            .runtime(.iOS(17))
+        }
+
+        func delegatingHelper() -> ConditionTrait {
+            baseHelper()
+        }
+
+        struct TransitiveSuite {
+            @Test(supportedAlias)
+            func twoHopAlias() {}
+
+            @Test(deepAlias)
+            func threeHopAlias() {}
+
+            @Test(delegatingHelper())
+            func delegatingHelperTest() {}
+        }
+        """
+
+        let scan = scanner.scan(source: source, filePath: "/Tests/TransitiveSuite.swift", targetName: "AppTests")
+        let errors = scan.diagnostics.filter { $0.code == .indirectRuntimeTrait && $0.severity == .error }
+        #expect(errors.count == 3)
+        #expect(Set(errors.compactMap(\.scopeIdentifier)) == [
+            "AppTests/TransitiveSuite/twoHopAlias()",
+            "AppTests/TransitiveSuite/threeHopAlias()",
+            "AppTests/TransitiveSuite/delegatingHelperTest()",
+        ])
+
+        // Transitive alias across 3 files in the same target.
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("simphony-transitive-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let fileA = tempDir.appendingPathComponent("BaseTraits.swift")
+        let fileB = tempDir.appendingPathComponent("AliasTraits.swift")
+        let fileC = tempDir.appendingPathComponent("FeatureTests.swift")
+        try "import Simphony\nimport Testing\nlet baseRuntime: ConditionTrait = .runtime(.iOS(17), .iOS(27))\n"
+            .write(to: fileA, atomically: true, encoding: .utf8)
+        try "import Testing\nlet aliasedRuntime: ConditionTrait = baseRuntime\n"
+            .write(to: fileB, atomically: true, encoding: .utf8)
+        try "import Testing\nstruct FeatureTests {\n    @Test(aliasedRuntime)\n    func navigationWorks() {}\n}\n"
+            .write(to: fileC, atomically: true, encoding: .utf8)
+
+        let crossScan = try scanner.scan(filePaths: [fileA.path, fileB.path, fileC.path], targetName: "AppTests")
+        let crossErrors = crossScan.diagnostics.filter { $0.code == .indirectRuntimeTrait }
+        #expect(crossErrors.count == 1)
+        #expect(crossErrors.first?.scopeIdentifier == "AppTests/FeatureTests/navigationWorks()")
+    }
+
+    @Test("Avoids name-collision false positives across owners, homonymous tags, and local shadowing")
+    func avoidsNameCollisionFalsePositives() {
+        let source = """
+        import Simphony
+        import Testing
+
+        let supported: ConditionTrait = .runtime(.iOS(17))
+
+        enum RuntimeTraits {
+            static var supported: ConditionTrait {
+                .runtime(.iOS(17))
+            }
+        }
+
+        enum StandardTraits {
+            static var supported: ConditionTrait {
+                .enabled(if: true)
+            }
+        }
+
+        struct CollisionSuite {
+            @Test(StandardTraits.supported)
+            func standardQualifiedNoFalsePositive() {}
+
+            @Test(.tags(.supported))
+            func homonymousTagNoFalsePositive() {}
+
+            @Test(RuntimeTraits.supported)
+            func runtimeQualifiedStillRejected() {}
+        }
+
+        struct LocalShadowSuite {
+            static let supported: ConditionTrait = .enabled(if: true)
+
+            @Test(supported)
+            func shadowedLocalTraitNoFalsePositive() {}
+        }
+        """
+
+        let scan = scanner.scan(source: source, filePath: "/Tests/CollisionSuite.swift", targetName: "AppTests")
+        let errors = scan.diagnostics.filter { $0.code == .indirectRuntimeTrait }
+        #expect(errors.count == 1)
+        #expect(errors.first?.scopeIdentifier == "AppTests/CollisionSuite/runtimeQualifiedStillRejected()")
+    }
+
+    @Test("Respects function-local bindings and parameter shadowing while still catching self-referencing shadow aliases")
+    func respectsFunctionLocalAndParameterShadowing() {
+        let source = """
+        import Simphony
+        import Testing
+
+        let supported: ConditionTrait = .runtime(.iOS(17))
+
+        func standardHelper() -> ConditionTrait {
+            let supported: ConditionTrait = .enabled(if: true)
+            return supported
+        }
+
+        func paramHelper(supported: Bool) -> ConditionTrait {
+            .enabled(if: supported)
+        }
+
+        var computedShadow: ConditionTrait {
+            let supported: ConditionTrait = .enabled(if: true)
+            return supported
+        }
+
+        func forwardingShadow() -> ConditionTrait {
+            let supported = supported
+            return supported
+        }
+
+        struct LocalBindingSuite {
+            @Test(standardHelper())
+            func localVarShadowNoFalsePositive() {}
+
+            @Test(paramHelper(supported: true))
+            func paramShadowNoFalsePositive() {}
+
+            @Test(computedShadow)
+            func computedShadowNoFalsePositive() {}
+
+            @Test(forwardingShadow())
+            func forwardingShadowStillRejected() {}
+        }
+        """
+
+        let scan = scanner.scan(source: source, filePath: "/Tests/LocalBindingSuite.swift", targetName: "AppTests")
+        let errors = scan.diagnostics.filter { $0.code == .indirectRuntimeTrait }
+        #expect(errors.count == 1)
+        #expect(errors.first?.scopeIdentifier == "AppTests/LocalBindingSuite/forwardingShadowStillRejected()")
     }
 }

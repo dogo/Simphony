@@ -256,6 +256,16 @@ struct XcodebuildExecutorTests {
         #expect(FileManager.default.fileExists(atPath: tempOut.appendingPathComponent("logs/build.log").path))
         #expect(FileManager.default.fileExists(atPath: tempOut.appendingPathComponent("logs/ios-17.0.log").path))
         #expect(FileManager.default.fileExists(atPath: tempOut.appendingPathComponent("logs/ios-27.3.log").path))
+
+        // Re-running into the same non-empty output directory must atomically overwrite existing report.json and junit.xml (#4).
+        let secondOutcome = try await executor.execute(configuration: config)
+        #expect(secondOutcome.exitCode == .success)
+        let persistedReport = try JSONDecoder().decode(
+            SimphonyReport.self,
+            from: Data(contentsOf: tempOut.appendingPathComponent("report.json"))
+        )
+        #expect(persistedReport.exitCode == 0)
+        #expect(persistedReport.totals.passed == 2)
     }
 
     @Test("Consults authoritative -enumerate-tests inventory before aborting on excluded discovery errors or missing runtimes")
@@ -1019,19 +1029,22 @@ struct XcodebuildExecutorTests {
 
     @Test("Cancelling SystemProcessRunner terminates running subprocess and throws CancellationError")
     func cancellingProcessRunnerTerminatesChildProcess() async throws {
-        let start = Date()
-        let task = Task {
-            try await SystemProcessRunner().run(executable: "/bin/sleep", arguments: ["30"])
+        // Test delayed cancellation and tight race-window cancellations (1ms..20ms) to ensure no launch/cancel race.
+        for delayMs in [100, 1, 5, 10, 20] {
+            let start = Date()
+            let task = Task {
+                try await SystemProcessRunner().run(executable: "/bin/sleep", arguments: ["30"])
+            }
+
+            try await Task.sleep(for: .milliseconds(delayMs))
+            task.cancel()
+
+            await #expect(throws: CancellationError.self) {
+                _ = try await task.value
+            }
+
+            let elapsed = Date().timeIntervalSince(start)
+            #expect(elapsed < 5.0)
         }
-
-        try await Task.sleep(for: .milliseconds(100))
-        task.cancel()
-
-        await #expect(throws: CancellationError.self) {
-            _ = try await task.value
-        }
-
-        let elapsed = Date().timeIntervalSince(start)
-        #expect(elapsed < 5.0)
     }
 }

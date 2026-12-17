@@ -1,3 +1,4 @@
+import Darwin
 import Foundation
 import SimphonyModel
 
@@ -79,13 +80,29 @@ public struct XcodebuildExecutor: Sendable {
 
         logVerbose(configuration, "Loading simulator catalog and scheme destinations for '\(configuration.scheme)'...")
         let catalog = try await catalogProvider.loadCatalog()
-        let eligibleUDIDs = try? await destinationProvider.eligibleDestinations(
-            container: configuration.container,
-            scheme: configuration.scheme,
-            configuration: configuration.buildConfiguration
-        )?.compatibleSimulatorUDIDs
-        if let eligibleUDIDs {
-            logVerbose(configuration, "Scheme '\(configuration.scheme)' eligible simulator UDIDs: \(eligibleUDIDs.count)")
+        var destinationWarnings: [String] = []
+        let eligibleUDIDs: Set<String>?
+        do {
+            if let eligibility = try await destinationProvider.eligibleDestinations(
+                container: configuration.container,
+                scheme: configuration.scheme,
+                configuration: configuration.buildConfiguration
+            ) {
+                eligibleUDIDs = eligibility.compatibleSimulatorUDIDs
+                logVerbose(configuration, "Scheme '\(configuration.scheme)' eligible simulator UDIDs: \(eligibility.compatibleSimulatorUDIDs.count)")
+            } else {
+                eligibleUDIDs = nil
+                if destinationProvider is SchemeDestinationResolver {
+                    destinationWarnings.append(
+                        "Scheme destination eligibility could not be determined via 'xcodebuild -showdestinations'; falling back to simctl catalog."
+                    )
+                }
+            }
+        } catch {
+            eligibleUDIDs = nil
+            destinationWarnings.append(
+                "Failed to query 'xcodebuild -showdestinations' (\(error.localizedDescription)); falling back to simctl catalog."
+            )
         }
 
         let provisionalDiscovery = try discoveryService.discoverProvisional(
@@ -332,7 +349,7 @@ public struct XcodebuildExecutor: Sendable {
         var observedExitCodes: [SimphonyExitCode] = []
         var allRecords: [TestExecutionRecord] = []
         var allRuntimeSummaries: [RuntimeSummary] = []
-        var allWarnings: [String] = validatedPlan.diagnostics
+        var allWarnings: [String] = destinationWarnings + validatedPlan.diagnostics
             .filter { $0.severity == .warning }
             .map(\.description)
         var allErrors: [String] = []
@@ -1161,8 +1178,12 @@ public struct XcodebuildExecutor: Sendable {
             }
         }
 
-        for pair in stagedPairs {
-            _ = try fileManager.replaceItemAt(pair.targetURL, withItemAt: pair.tempURL)
+        for pair in stagedPairs where Darwin.rename(pair.tempURL.path, pair.targetURL.path) != 0 {
+            let reason = String(cString: strerror(errno))
+            throw CocoaError(
+                .fileWriteUnknown,
+                userInfo: [NSLocalizedDescriptionKey: "Failed to publish '\(pair.targetURL.path)': \(reason)"]
+            )
         }
         stagedPairs.removeAll()
     }
