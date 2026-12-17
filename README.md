@@ -22,7 +22,9 @@ Simphony brings declarative, Robolectric-style runtime selection to Swift Testin
 
 ## Installation
 
-Add `Simphony` to your Swift Package or Xcode project and link the `Simphony` library product **only** to your test targets:
+### 1. Test Library (Swift Package Manager)
+
+Add `Simphony` to your Swift Package, Xcode project, or Tuist manifest and link the `Simphony` library product **only** to your test targets:
 
 ```swift
 dependencies: [
@@ -30,13 +32,39 @@ dependencies: [
 ]
 ```
 
-To build the CLI locally:
+The root `Package.swift` exposes only `Simphony` and `SimphonyModel` with **zero external dependencies**, so consumer apps never pull `swift-syntax` or CLI dependencies into their `Package.resolved`.
+
+### 2. CLI (`simphony`)
+
+**mise (recommended):**
+
+```bash
+mise use -g github:dogo/Simphony@0.1.0
+```
+
+Or in `mise.toml`:
+
+```toml
+[tools]
+"github:dogo/Simphony" = "0.1.0"
+```
+
+**Homebrew:**
+
+```bash
+brew install dogo/tap/simphony
+```
+
+**GitHub Releases:**
+
+Download the prebuilt macOS archive (`arm64`, `x86_64`, or `universal`) from [GitHub Releases](https://github.com/dogo/Simphony/releases) and place `simphony` in your `PATH`.
+
+**Build from source:**
 
 ```bash
 swift build --package-path CLI -c release --product simphony
+# Binary output: CLI/.build/release/simphony
 ```
-
-The binary is built at `CLI/.build/release/simphony`. The root `Package.swift` exposes only `Simphony` and `SimphonyModel` with **zero external dependencies**, so consumer apps never pull `swift-syntax` or CLI dependencies into their `Package.resolved`.
 
 ## Usage
 
@@ -172,6 +200,12 @@ flowchart TD
 ```
 
 `SimphonyModel` has zero external dependencies and never imports `Testing`, ensuring `SimphonyCLI` compiles and links cleanly without any dependency on the `Testing` framework.
+
+## Documentation
+
+- [Proposal & Overview](docs/proposal.md)
+- [Technical Specification v0.1](docs/technical-spec-v0.1.md)
+- [Releasing & Distribution Guide](docs/releasing.md)
 
 ## License
 

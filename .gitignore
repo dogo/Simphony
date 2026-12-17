@@ -2,6 +2,7 @@
 .build/
 .swiftpm/
 /DerivedData
+/dist
 /.simphony
 *.xcresult
 **/xcuserdata/

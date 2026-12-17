@@ -1,0 +1,133 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag to package and publish (e.g. v0.1.0)"
+        required: true
+        type: string
+
+permissions:
+  contents: write
+
+jobs:
+  verify:
+    runs-on: macos-15
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Test Simphony library package
+        run: swift test
+
+      - name: Test Simphony CLI package
+        run: swift test --package-path CLI
+
+  release:
+    needs: verify
+    runs-on: macos-15
+    outputs:
+      tag: ${{ steps.meta.outputs.tag }}
+      version: ${{ steps.meta.outputs.version }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.tag || github.ref }}
+
+      - name: Resolve release tag and version
+        id: meta
+        run: |
+          TAG="${{ inputs.tag || github.ref_name }}"
+          VERSION="${TAG#v}"
+          echo "tag=${TAG}" >> "${GITHUB_OUTPUT}"
+          echo "version=${VERSION}" >> "${GITHUB_OUTPUT}"
+
+      - name: Build and package universal + per-arch macOS archives
+        run: ./scripts/package-release.sh "${{ steps.meta.outputs.version }}" --output dist --arch-mode universal
+
+      - name: Extract changelog notes
+        id: notes
+        run: |
+          VERSION="${{ steps.meta.outputs.version }}"
+          awk -v ver="${VERSION}" '
+            $0 ~ "^## \\[" ver "\\]" { found=1; next }
+            /^## \[/ && found { exit }
+            found { print }
+          ' CHANGELOG.md > dist/release-notes.md
+
+          if [[ ! -s dist/release-notes.md ]]; then
+            echo "Release v${VERSION}" > dist/release-notes.md
+          fi
+
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          TAG="${{ steps.meta.outputs.tag }}"
+          VERSION="${{ steps.meta.outputs.version }}"
+
+          if gh release view "${TAG}" >/dev/null 2>&1; then
+            gh release upload "${TAG}" \
+              "dist/simphony-${VERSION}-macos-arm64.tar.gz" \
+              "dist/simphony-${VERSION}-macos-x86_64.tar.gz" \
+              "dist/simphony-${VERSION}-macos-universal.tar.gz" \
+              "dist/checksums.txt" \
+              --clobber
+          else
+            gh release create "${TAG}" \
+              "dist/simphony-${VERSION}-macos-arm64.tar.gz" \
+              "dist/simphony-${VERSION}-macos-x86_64.tar.gz" \
+              "dist/simphony-${VERSION}-macos-universal.tar.gz" \
+              "dist/checksums.txt" \
+              --title "Simphony ${TAG}" \
+              --notes-file dist/release-notes.md
+          fi
+
+      - name: Upload Homebrew formula artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: homebrew-formula
+          path: dist/simphony.rb
+
+  update-homebrew-tap:
+    needs: release
+    runs-on: ubuntu-latest
+    steps:
+      - name: Download rendered Homebrew formula
+        uses: actions/download-artifact@v4
+        with:
+          name: homebrew-formula
+          path: formula
+
+      - name: Update Homebrew tap repository
+        env:
+          HOMEBREW_TAP_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
+          HOMEBREW_TAP_REPO: ${{ vars.HOMEBREW_TAP_REPO || 'dogo/homebrew-tap' }}
+          RELEASE_TAG: ${{ needs.release.outputs.tag }}
+        run: |
+          if [[ -z "${HOMEBREW_TAP_TOKEN}" ]]; then
+            echo "HOMEBREW_TAP_TOKEN is not configured; skipping automated Homebrew tap update."
+            echo "Rendered Formula/simphony.rb is available in the 'homebrew-formula' workflow artifact."
+            exit 0
+          fi
+
+          git clone "https://x-access-token:${HOMEBREW_TAP_TOKEN}@github.com/${HOMEBREW_TAP_REPO}.git" tap
+          mkdir -p tap/Formula
+          cp formula/simphony.rb tap/Formula/simphony.rb
+          cd tap
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+
+          if git diff --quiet Formula/simphony.rb && [[ -n "$(git ls-files Formula/simphony.rb)" ]]; then
+            echo "Formula/simphony.rb is already up to date."
+            exit 0
+          fi
+
+          git add Formula/simphony.rb
+          git commit -m "Update simphony to ${RELEASE_TAG}"
+          git push origin HEAD
