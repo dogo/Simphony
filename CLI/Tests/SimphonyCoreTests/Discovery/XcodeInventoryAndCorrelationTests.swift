@@ -148,6 +148,182 @@ struct XcodeInventoryAndCorrelationTests {
         #expect(warnings.count == 2)
     }
 
+    @Test("Treats Quick dynamic XCTest inventory entries with parentheses as warnings instead of errors")
+    func ignoresQuickDynamicInventoryEntriesWithWarning() {
+        let source = """
+        import Simphony
+        import Testing
+
+        @Suite(.runtime(.iOS(26), .iOS(27)))
+        struct IncomeReportDocumentViewRuntimeTests {
+            @Test("Shows PDF document with pages, spaces, and #symbols")
+            func showPDFDataLoadsDocumentWithPages() {}
+        }
+        """
+
+        let scan = scanner.scan(
+            source: source,
+            filePath: "/Tests/IncomeReportDocumentViewRuntimeTests.swift",
+            targetName: "C6Profile-Tests"
+        )
+        let staticResult = resolver.resolve(from: scan)
+
+        let inventory = XcodeTestInventory(
+            testPlans: ["C6Profile-Example"],
+            enabledIdentifiers: [
+                "C6Profile-Tests/AsyncSpec",
+                "C6Profile-Tests/FBSnapshotTestCase",
+                "C6Profile-Tests/QuickSpec",
+                "C6Profile-Tests/_QuickSpecBase",
+                "C6Profile-Tests/BankDataViewTests/#show, should have a valid snapshot()",
+                "C6Profile-Tests/C6ProfileCoordinatorTests/#start(with navigationType:), should set delegate()",
+                "C6Profile-Tests/IncomeReportDocumentViewControllerTests/#shareIncomeReport(pdfData:), should call share(contentsOf:) from C6Shareable()",
+                "C6Profile-Tests/YellowProfileCoordinatorTests/presentToast(type:_, text:_), should set toast correctly()",
+                "C6Profile-Tests/YellowProfileServiceTests/getUserImage, should have the right values()",
+                "C6Profile-Tests/YellowProfileViewControllerTests/viewWillAppear, should setup nav bar()",
+                "C6Profile-Tests/APITests/GET /users/profile, returns 200/OK()",
+                "C6Profile-Tests/MySpec/#foo, should render `bar`()",
+                "C6Profile-Tests/MySpec/#foo, unclosed `bar()",
+                "C6Profile-Tests/IncomeReportDocumentViewRuntimeTests/showPDFDataLoadsDocumentWithPages()",
+            ]
+        )
+
+        let validated = correlator.correlate(staticResult: staticResult, inventory: inventory)
+        #expect(validated.validationMode == .validated)
+        #expect(!validated.hasErrors)
+        #expect(validated.tests.map(\.identifier) == [
+            "C6Profile-Tests/IncomeReportDocumentViewRuntimeTests/showPDFDataLoadsDocumentWithPages()",
+        ])
+
+        let warnings = validated.diagnostics.filter {
+            $0.severity == .warning && $0.code == .uncorrelatedInventoryTest
+        }
+        #expect(warnings.count == 13)
+    }
+
+    @Test("Treats scanned XCTestCase and QuickSpec methods with Swift-like signatures as warnings while keeping real Swift Testing errors")
+    func ignoresScannedXCTestAndQuickSubclassesButErrorsOnUncorrelatedSwiftTesting() {
+        let source = """
+        import Simphony
+        import Testing
+        import XCTest
+
+        final class LegacyXCTests: XCTestCase {
+            func testLegacyBehavior() {}
+        }
+
+        final class CustomBaseTests: CustomSnapshotTestCase {
+            func testSnapshot() {}
+        }
+
+        @objc(ObjCAliasedTests)
+        final class AliasedXCTests: XCTestCase {
+            func testAliased() {}
+        }
+
+        final class SingleWordSpec: QuickSpec {
+            override class func spec() {
+                it("works") {}
+                it("a/b") {}
+            }
+        }
+
+        final class SendableOnlyClass: Sendable {}
+
+        final class ClassWithExtensionTest: CustomProtocol {}
+
+        extension ClassWithExtensionTest {
+            @Test
+            func declaredTest() {}
+        }
+
+        final class OuterWithNestedSuite: Marker {
+            @Suite
+            struct Inner {}
+        }
+
+        final class OuterWithSuiteExtension: Marker {
+            struct Inner {}
+        }
+
+        @Suite
+        extension OuterWithSuiteExtension.Inner {}
+
+        struct SwiftSuite {
+            @Test(.runtime(.iOS(26)))
+            func swiftTest() {}
+        }
+        """
+
+        let scan = scanner.scan(source: source, filePath: "/Tests/MixedTests.swift", targetName: "AppTests")
+        let staticResult = resolver.resolve(from: scan)
+
+        let xctestOnlyInventory = XcodeTestInventory(
+            testPlans: ["AppTests"],
+            enabledIdentifiers: [
+                "AppTests/LegacyXCTests/testLegacyBehavior()",
+                "AppTests/CustomBaseTests/testSnapshot()",
+                "AppTests/ObjCAliasedTests/testAliased()",
+                "AppTests/SingleWordSpec/works()",
+                "AppTests/SingleWordSpec/a/b()",
+                "AppTests/ClassWithExtensionTest/declaredTest()",
+                "AppTests/SwiftSuite/swiftTest()",
+            ]
+        )
+
+        let cleanResult = correlator.correlate(staticResult: staticResult, inventory: xctestOnlyInventory)
+        #expect(!cleanResult.hasErrors)
+        #expect(cleanResult.tests.map(\.identifier) == [
+            "AppTests/ClassWithExtensionTest/declaredTest()",
+            "AppTests/SwiftSuite/swiftTest()",
+        ])
+        let skippedWarnings = cleanResult.diagnostics.filter {
+            $0.severity == .warning && $0.code == .uncorrelatedInventoryTest
+        }
+        #expect(skippedWarnings.count == 5)
+
+        // Real uncorrelated Swift Testing tests must still fail correlation with .error.
+        let missingSwiftTestingInventory = XcodeTestInventory(
+            testPlans: ["AppTests"],
+            enabledIdentifiers: [
+                "AppTests/SwiftSuite/swiftTest()",
+                "AppTests/ClassWithExtensionTest/declaredTest()",
+                "AppTests/UnknownSuite/missingFromSyntax()",
+                "AppTests/UnknownSuite/missingWithParams(_:label:)",
+                "AppTests/missingFreeFunction()",
+                "AppTests/🧪Suite/🧪missingEmojiTest(🏷️:)",
+                "AppTests/SwiftSuite/keywordParam(for:class:self:)",
+                "AppTests/SwiftSuite/`renders (empty)`()",
+                "AppTests/`Suite / v1.0`/`handles / and (parens)`(`key: value`:)",
+                "AppTests/OuterWithNestedSuite/Inner/missingInNestedSuite()",
+                "AppTests/OuterWithSuiteExtension/Inner/missingInExtensionSuite()",
+                "AppTests/SwiftSuite/missingFromSwiftSuite()",
+                "AppTests/SendableOnlyClass/missingFromSendableClass()",
+                "AppTests/ClassWithExtensionTest/missingInExtension()",
+            ]
+        )
+
+        let errorResult = correlator.correlate(staticResult: staticResult, inventory: missingSwiftTestingInventory)
+        #expect(errorResult.hasErrors)
+        let uncorrelatedErrors = errorResult.diagnostics.filter {
+            $0.severity == .error && $0.code == .uncorrelatedInventoryTest
+        }
+        #expect(Set(uncorrelatedErrors.compactMap(\.scopeIdentifier)) == [
+            "AppTests/UnknownSuite/missingFromSyntax()",
+            "AppTests/UnknownSuite/missingWithParams(_:label:)",
+            "AppTests/missingFreeFunction()",
+            "AppTests/🧪Suite/🧪missingEmojiTest(🏷️:)",
+            "AppTests/SwiftSuite/keywordParam(for:class:self:)",
+            "AppTests/SwiftSuite/`renders (empty)`()",
+            "AppTests/`Suite / v1.0`/`handles / and (parens)`(`key: value`:)",
+            "AppTests/OuterWithNestedSuite/Inner/missingInNestedSuite()",
+            "AppTests/OuterWithSuiteExtension/Inner/missingInExtensionSuite()",
+            "AppTests/SwiftSuite/missingFromSwiftSuite()",
+            "AppTests/SendableOnlyClass/missingFromSendableClass()",
+            "AppTests/ClassWithExtensionTest/missingInExtension()",
+        ])
+    }
+
     @Test("Drops static diagnostics of tests disabled or excluded from authoritative Xcode inventory")
     func dropsDiagnosticsOfExcludedInventoryTests() {
         let source = """
