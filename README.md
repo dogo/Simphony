@@ -31,7 +31,7 @@ Add `Simphony` to your Swift Package, Xcode project, or Tuist manifest and link 
 
 ```swift
 dependencies: [
-    .package(url: "https://github.com/dogo/Simphony.git", from: "0.2.0"),
+    .package(url: "https://github.com/dogo/Simphony.git", from: "0.2.1"),
 ]
 ```
 
@@ -42,14 +42,14 @@ The root `Package.swift` exposes only `Simphony` and `SimphonyModel` with **zero
 **mise (recommended):**
 
 ```bash
-mise use -g github:dogo/Simphony@0.2.0
+mise use -g github:dogo/Simphony@0.2.1
 ```
 
 Or in `mise.toml`:
 
 ```toml
 [tools]
-"github:dogo/Simphony" = "0.2.0"
+"github:dogo/Simphony" = "0.2.1"
 ```
 
 **Homebrew:**

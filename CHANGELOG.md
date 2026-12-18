@@ -2,6 +2,12 @@
 
 All notable changes to Simphony will be documented in this file.
 
+## [0.2.1] - 2026-12-18
+
+### Changed
+- Lower the minimum iOS deployment target in `Package.swift` from iOS 16 to iOS 15.
+- Add Swift Package Index manifest (`.spi.yml`), README badges, and project roadmap (`ROADMAP.md`).
+
 ## [0.2.0] - 2026-12-17
 
 ### Added
