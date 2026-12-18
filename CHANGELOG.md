@@ -2,6 +2,12 @@
 
 All notable changes to Simphony will be documented in this file.
 
+## [0.2.2] - 2026-12-18
+
+### Fixed
+- Treat Quick (`QuickSpec`) dynamic selectors and scanned `XCTestCase` inventory entries (including entries ending in `()`, `@objc`-aliased test classes, and single-word/slash-containing specs) as non-Swift-Testing warnings instead of blocking correlation errors.
+- Validate Swift Testing inventory identifiers using `SwiftParser` with backtick-aware delimiter parsing (supporting emoji and Swift 6.2 raw identifiers) while preserving strict correlation errors for uncorrelated Swift Testing tests and explicit nested `@Suite` scopes.
+
 ## [0.2.1] - 2026-12-18
 
 ### Changed
