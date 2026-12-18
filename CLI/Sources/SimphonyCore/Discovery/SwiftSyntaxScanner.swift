@@ -56,19 +56,34 @@ public struct ScannedTest: Sendable, Hashable {
     }
 }
 
+public struct ScannedInheritedClass: Sendable, Hashable {
+    public let targetName: String
+    public let typePath: [String]
+    public let objcName: String?
+
+    public init(targetName: String, typePath: [String], objcName: String? = nil) {
+        self.targetName = targetName
+        self.typePath = typePath
+        self.objcName = objcName
+    }
+}
+
 public struct ScanResult: Sendable, Hashable {
     public let suites: [ScannedSuite]
     public let tests: [ScannedTest]
     public let diagnostics: [DiscoveryDiagnostic]
+    public let inheritedClasses: [ScannedInheritedClass]
 
     public init(
         suites: [ScannedSuite],
         tests: [ScannedTest],
-        diagnostics: [DiscoveryDiagnostic]
+        diagnostics: [DiscoveryDiagnostic],
+        inheritedClasses: [ScannedInheritedClass] = []
     ) {
         self.suites = suites
         self.tests = tests
         self.diagnostics = diagnostics
+        self.inheritedClasses = inheritedClasses
     }
 }
 
@@ -84,7 +99,8 @@ public struct SwiftSyntaxScanner: Sendable {
         return ScanResult(
             suites: partial.suites,
             tests: partial.tests,
-            diagnostics: partial.diagnostics + indirectDiagnostics
+            diagnostics: partial.diagnostics + indirectDiagnostics,
+            inheritedClasses: partial.inheritedClasses
         )
     }
 
@@ -92,6 +108,7 @@ public struct SwiftSyntaxScanner: Sendable {
         var allSuites: [ScannedSuite] = []
         var allTests: [ScannedTest] = []
         var allDiagnostics: [DiscoveryDiagnostic] = []
+        var allInheritedClasses: [ScannedInheritedClass] = []
         var allDeclarations: [ScannedDeclaration] = []
         var allReferencedArguments: [ReferencedTraitArgument] = []
 
@@ -101,6 +118,7 @@ public struct SwiftSyntaxScanner: Sendable {
             allSuites.append(contentsOf: partial.suites)
             allTests.append(contentsOf: partial.tests)
             allDiagnostics.append(contentsOf: partial.diagnostics)
+            allInheritedClasses.append(contentsOf: partial.inheritedClasses)
             allDeclarations.append(contentsOf: partial.declarations)
             allReferencedArguments.append(contentsOf: partial.referencedTraitArguments)
         }
@@ -113,7 +131,8 @@ public struct SwiftSyntaxScanner: Sendable {
         return ScanResult(
             suites: allSuites,
             tests: allTests,
-            diagnostics: allDiagnostics + indirectDiagnostics
+            diagnostics: allDiagnostics + indirectDiagnostics,
+            inheritedClasses: allInheritedClasses
         )
     }
 
@@ -121,6 +140,7 @@ public struct SwiftSyntaxScanner: Sendable {
         let suites: [ScannedSuite]
         let tests: [ScannedTest]
         let diagnostics: [DiscoveryDiagnostic]
+        let inheritedClasses: [ScannedInheritedClass]
         let declarations: [ScannedDeclaration]
         let referencedTraitArguments: [ReferencedTraitArgument]
     }
@@ -138,6 +158,7 @@ public struct SwiftSyntaxScanner: Sendable {
             suites: visitor.suites,
             tests: visitor.tests,
             diagnostics: visitor.diagnostics,
+            inheritedClasses: visitor.inheritedClasses,
             declarations: visitor.declarations,
             referencedTraitArguments: visitor.referencedTraitArguments
         )
@@ -707,6 +728,7 @@ private final class TestSyntaxVisitor: SyntaxVisitor {
     var suites: [ScannedSuite] = []
     var tests: [ScannedTest] = []
     var diagnostics: [DiscoveryDiagnostic] = []
+    var inheritedClasses: [ScannedInheritedClass] = []
     var declarations: [ScannedDeclaration] = []
     var referencedTraitArguments: [ReferencedTraitArgument] = []
 
@@ -730,6 +752,15 @@ private final class TestSyntaxVisitor: SyntaxVisitor {
 
     override func visit(_ node: ClassDeclSyntax) -> SyntaxVisitorContinueKind {
         enterType(name: node.name.text, attributes: node.attributes, node: Syntax(node))
+        if hasNonProtocolInheritance(node.inheritanceClause) {
+            inheritedClasses.append(
+                ScannedInheritedClass(
+                    targetName: targetName,
+                    typePath: typePathStack,
+                    objcName: extractObjCClassName(from: node.attributes)
+                )
+            )
+        }
         return .visitChildren
     }
 
@@ -1190,6 +1221,65 @@ private final class TestSyntaxVisitor: SyntaxVisitor {
             return nil
         }
         return value
+    }
+
+    private static let standardLibraryProtocols: Set<String> = [
+        "AnyObject",
+        "CaseIterable",
+        "Codable",
+        "Comparable",
+        "Copyable",
+        "CustomDebugStringConvertible",
+        "CustomStringConvertible",
+        "Decodable",
+        "Encodable",
+        "Equatable",
+        "Error",
+        "Escapable",
+        "Hashable",
+        "Identifiable",
+        "LocalizedError",
+        "RawRepresentable",
+        "Sendable",
+    ]
+
+    private func hasNonProtocolInheritance(_ clause: InheritanceClauseSyntax?) -> Bool {
+        guard let clause else {
+            return false
+        }
+        for inherited in clause.inheritedTypes {
+            var baseType = inherited.type
+            while let attributed = baseType.as(AttributedTypeSyntax.self) {
+                baseType = attributed.baseType
+            }
+            let components = extractTypeComponents(from: baseType)
+            guard let leaf = components.last, !leaf.isEmpty else {
+                continue
+            }
+            let normalizedLeaf = normalizeIdentifier(leaf)
+            let isStdlibProtocol = Self.standardLibraryProtocols.contains(normalizedLeaf)
+                && (components.count == 1 || (components.count == 2 && components[0] == "Swift"))
+            if !isStdlibProtocol {
+                return true
+            }
+        }
+        return false
+    }
+
+    private func extractObjCClassName(from attributes: AttributeListSyntax) -> String? {
+        for element in attributes {
+            guard case let .attribute(attr) = element,
+                  attr.attributeName.trimmedDescription == "objc",
+                  case let .objCName(pieces) = attr.arguments
+            else {
+                continue
+            }
+            let name = pieces.compactMap { $0.name?.text }.joined()
+            if !name.isEmpty {
+                return name
+            }
+        }
+        return nil
     }
 
     private func position(of node: Syntax) -> SourcePosition {

@@ -85,6 +85,7 @@ public struct TestCorrelator: Sendable {
             }
         }
 
+        let swiftTestingScopePrefixes = buildSwiftTestingScopePrefixes(from: staticResult.tests)
         var discoveredTests: [DiscoveredTest] = []
 
         for identifier in enabledIdentifiers {
@@ -104,7 +105,12 @@ public struct TestCorrelator: Sendable {
                     )
                 )
             case 0:
-                if isSwiftTestingIdentifier(identifier) {
+                let isKnownNonSwiftTesting = isKnownNonSwiftTestingClassMember(
+                    identifier,
+                    nonSwiftTestingClassScopes: staticResult.nonSwiftTestingClassScopes,
+                    swiftTestingScopePrefixes: swiftTestingScopePrefixes
+                )
+                if isSwiftTestingIdentifier(identifier), !isKnownNonSwiftTesting {
                     diagnostics.append(
                         DiscoveryDiagnostic(
                             severity: .error,
@@ -118,7 +124,7 @@ public struct TestCorrelator: Sendable {
                         DiscoveryDiagnostic(
                             severity: .warning,
                             code: .uncorrelatedInventoryTest,
-                            message: "Skipping non-Swift-Testing inventory entry '\(identifier)' (XCTest is not managed by Simphony in v0.1).",
+                            message: "Skipping non-Swift-Testing inventory entry '\(identifier)' (XCTest is not managed by Simphony).",
                             scopeIdentifier: identifier
                         )
                     )
@@ -203,10 +209,125 @@ public struct TestCorrelator: Sendable {
         )
     }
 
-    private func isSwiftTestingIdentifier(_ identifier: String) -> Bool {
-        guard let lastComponent = identifier.split(separator: "/").last else {
+    private func buildSwiftTestingScopePrefixes(from tests: [ResolvedStaticTest]) -> Set<String> {
+        var prefixes: Set<String> = []
+        for test in tests where !test.suitePath.isEmpty {
+            for depth in 1 ... test.suitePath.count {
+                let path = test.suitePath.prefix(depth).joined(separator: "/")
+                prefixes.insert("\(test.targetName)/\(path)")
+            }
+        }
+        return prefixes
+    }
+
+    private func isKnownNonSwiftTestingClassMember(
+        _ identifier: String,
+        nonSwiftTestingClassScopes: Set<String>,
+        swiftTestingScopePrefixes: Set<String>
+    ) -> Bool {
+        guard !nonSwiftTestingClassScopes.isEmpty else {
             return false
         }
-        return lastComponent.hasSuffix(")") && lastComponent.contains("(")
+        let components = identifier.split(separator: "/", omittingEmptySubsequences: false)
+        guard components.count >= 3 else {
+            return false
+        }
+
+        let directParentScope = components.dropLast().joined(separator: "/")
+        if nonSwiftTestingClassScopes.contains(directParentScope) {
+            return true
+        }
+
+        if components.count >= 4 {
+            for endIndex in 1 ..< (components.count - 2) {
+                let ancestorScope = components[0 ... endIndex].joined(separator: "/")
+                if nonSwiftTestingClassScopes.contains(ancestorScope),
+                   !swiftTestingScopePrefixes.contains(ancestorScope) {
+                    return true
+                }
+            }
+        }
+
+        return false
+    }
+
+    private func isSwiftTestingIdentifier(_ identifier: String) -> Bool {
+        let components = identifier.split(separator: "/", omittingEmptySubsequences: false)
+        guard components.count >= 2,
+              let target = components.first,
+              !target.isEmpty,
+              let lastComponent = components.last
+        else {
+            return false
+        }
+
+        if components.count > 2 {
+            for suiteComponent in components[1 ..< (components.count - 1)] {
+                guard isValidSwiftTypePathComponent(suiteComponent) else {
+                    return false
+                }
+            }
+        }
+
+        return isValidSwiftTestingFunctionSignature(lastComponent)
+    }
+
+    private func isValidSwiftTypePathComponent(_ component: Substring) -> Bool {
+        guard !component.isEmpty else {
+            return false
+        }
+        return component
+            .split(separator: ".", omittingEmptySubsequences: false)
+            .allSatisfy(isValidSwiftIdentifier)
+    }
+
+    private func isValidSwiftTestingFunctionSignature(_ signature: Substring) -> Bool {
+        guard signature.hasSuffix(")"),
+              let openParen = signature.firstIndex(of: "(")
+        else {
+            return false
+        }
+
+        let baseName = signature[..<openParen]
+        guard isValidSwiftIdentifier(baseName) else {
+            return false
+        }
+
+        let paramsStart = signature.index(after: openParen)
+        let paramsEnd = signature.index(before: signature.endIndex)
+        let params = signature[paramsStart ..< paramsEnd]
+
+        if params.isEmpty {
+            return true
+        }
+
+        guard params.hasSuffix(":") else {
+            return false
+        }
+
+        let labels = params.dropLast().split(separator: ":", omittingEmptySubsequences: false)
+        guard !labels.isEmpty else {
+            return false
+        }
+        return labels.allSatisfy { label in
+            label == "_" || isValidSwiftIdentifier(label)
+        }
+    }
+
+    private func isValidSwiftIdentifier(_ raw: Substring) -> Bool {
+        let text: Substring = if raw.count >= 2, raw.hasPrefix("`"), raw.hasSuffix("`") {
+            raw.dropFirst().dropLast()
+        } else {
+            raw
+        }
+        guard let first = text.unicodeScalars.first else {
+            return false
+        }
+        guard first == "_" || first.properties.isXIDStart else {
+            return false
+        }
+        return text.unicodeScalars.dropFirst().allSatisfy { scalar in
+            scalar == "_" || scalar.properties.isXIDContinue
+        }
     }
 }

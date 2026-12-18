@@ -31,10 +31,16 @@ public struct ResolvedStaticTest: Sendable, Hashable {
 public struct TraitResolutionResult: Sendable, Hashable {
     public let tests: [ResolvedStaticTest]
     public let diagnostics: [DiscoveryDiagnostic]
+    public let nonSwiftTestingClassScopes: Set<String>
 
-    public init(tests: [ResolvedStaticTest], diagnostics: [DiscoveryDiagnostic]) {
+    public init(
+        tests: [ResolvedStaticTest],
+        diagnostics: [DiscoveryDiagnostic],
+        nonSwiftTestingClassScopes: Set<String> = []
+    ) {
         self.tests = tests
         self.diagnostics = diagnostics
+        self.nonSwiftTestingClassScopes = nonSwiftTestingClassScopes
     }
 }
 
@@ -108,9 +114,30 @@ public struct TraitResolver: Sendable {
             )
         }
 
+        var swiftTestingDirectScopes: Set<String> = []
+        for suite in scanResult.suites where !suite.suitePath.isEmpty {
+            swiftTestingDirectScopes.insert("\(suite.targetName)/\(suite.suitePath.joined(separator: "/"))")
+        }
+        for test in scanResult.tests where !test.suitePath.isEmpty {
+            swiftTestingDirectScopes.insert("\(test.targetName)/\(test.suitePath.joined(separator: "/"))")
+        }
+
+        var nonSwiftTestingClassScopes: Set<String> = []
+        for inheritedClass in scanResult.inheritedClasses where !inheritedClass.typePath.isEmpty {
+            let swiftScope = "\(inheritedClass.targetName)/\(inheritedClass.typePath.joined(separator: "/"))"
+            guard !swiftTestingDirectScopes.contains(swiftScope) else {
+                continue
+            }
+            nonSwiftTestingClassScopes.insert(swiftScope)
+            if let objcName = inheritedClass.objcName, !objcName.isEmpty {
+                nonSwiftTestingClassScopes.insert("\(inheritedClass.targetName)/\(objcName)")
+            }
+        }
+
         return TraitResolutionResult(
             tests: resolvedTests,
-            diagnostics: diagnostics
+            diagnostics: diagnostics,
+            nonSwiftTestingClassScopes: nonSwiftTestingClassScopes
         )
     }
 }

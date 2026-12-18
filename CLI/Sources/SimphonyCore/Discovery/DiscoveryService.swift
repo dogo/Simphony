@@ -43,18 +43,21 @@ public struct DiscoveryService: Sendable {
         var allSuites: [ScannedSuite] = []
         var allTests: [ScannedTest] = []
         var scanDiagnostics: [DiscoveryDiagnostic] = []
+        var allInheritedClasses: [ScannedInheritedClass] = []
 
         for target in resolvedProject.testTargets {
             let result = try scanner.scan(filePaths: target.sourceFiles, targetName: target.name)
             allSuites.append(contentsOf: result.suites)
             allTests.append(contentsOf: result.tests)
             scanDiagnostics.append(contentsOf: result.diagnostics)
+            allInheritedClasses.append(contentsOf: result.inheritedClasses)
         }
 
         let combinedScan = ScanResult(
             suites: allSuites,
             tests: allTests,
-            diagnostics: scanDiagnostics
+            diagnostics: scanDiagnostics,
+            inheritedClasses: allInheritedClasses
         )
         let resolvedTraits = traitResolver.resolve(from: combinedScan)
 
