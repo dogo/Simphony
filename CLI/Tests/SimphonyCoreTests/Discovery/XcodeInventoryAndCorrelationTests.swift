@@ -182,6 +182,8 @@ struct XcodeInventoryAndCorrelationTests {
                 "C6Profile-Tests/YellowProfileServiceTests/getUserImage, should have the right values()",
                 "C6Profile-Tests/YellowProfileViewControllerTests/viewWillAppear, should setup nav bar()",
                 "C6Profile-Tests/APITests/GET /users/profile, returns 200/OK()",
+                "C6Profile-Tests/MySpec/#foo, should render `bar`()",
+                "C6Profile-Tests/MySpec/#foo, unclosed `bar()",
                 "C6Profile-Tests/IncomeReportDocumentViewRuntimeTests/showPDFDataLoadsDocumentWithPages()",
             ]
         )
@@ -196,7 +198,7 @@ struct XcodeInventoryAndCorrelationTests {
         let warnings = validated.diagnostics.filter {
             $0.severity == .warning && $0.code == .uncorrelatedInventoryTest
         }
-        #expect(warnings.count == 11)
+        #expect(warnings.count == 13)
     }
 
     @Test("Treats scanned XCTestCase and QuickSpec methods with Swift-like signatures as warnings while keeping real Swift Testing errors")
@@ -234,6 +236,18 @@ struct XcodeInventoryAndCorrelationTests {
             @Test
             func declaredTest() {}
         }
+
+        final class OuterWithNestedSuite: Marker {
+            @Suite
+            struct Inner {}
+        }
+
+        final class OuterWithSuiteExtension: Marker {
+            struct Inner {}
+        }
+
+        @Suite
+        extension OuterWithSuiteExtension.Inner {}
 
         struct SwiftSuite {
             @Test(.runtime(.iOS(26)))
@@ -279,6 +293,10 @@ struct XcodeInventoryAndCorrelationTests {
                 "AppTests/missingFreeFunction()",
                 "AppTests/🧪Suite/🧪missingEmojiTest(🏷️:)",
                 "AppTests/SwiftSuite/keywordParam(for:class:self:)",
+                "AppTests/SwiftSuite/`renders (empty)`()",
+                "AppTests/`Suite / v1.0`/`handles / and (parens)`(`key: value`:)",
+                "AppTests/OuterWithNestedSuite/Inner/missingInNestedSuite()",
+                "AppTests/OuterWithSuiteExtension/Inner/missingInExtensionSuite()",
                 "AppTests/SwiftSuite/missingFromSwiftSuite()",
                 "AppTests/SendableOnlyClass/missingFromSendableClass()",
                 "AppTests/ClassWithExtensionTest/missingInExtension()",
@@ -296,6 +314,10 @@ struct XcodeInventoryAndCorrelationTests {
             "AppTests/missingFreeFunction()",
             "AppTests/🧪Suite/🧪missingEmojiTest(🏷️:)",
             "AppTests/SwiftSuite/keywordParam(for:class:self:)",
+            "AppTests/SwiftSuite/`renders (empty)`()",
+            "AppTests/`Suite / v1.0`/`handles / and (parens)`(`key: value`:)",
+            "AppTests/OuterWithNestedSuite/Inner/missingInNestedSuite()",
+            "AppTests/OuterWithSuiteExtension/Inner/missingInExtensionSuite()",
             "AppTests/SwiftSuite/missingFromSwiftSuite()",
             "AppTests/SendableOnlyClass/missingFromSendableClass()",
             "AppTests/ClassWithExtensionTest/missingInExtension()",

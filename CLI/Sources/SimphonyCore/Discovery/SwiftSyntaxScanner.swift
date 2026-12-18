@@ -794,16 +794,14 @@ private final class TestSyntaxVisitor: SyntaxVisitor {
         if let suiteAttr = findAttribute(named: "Suite", in: node.attributes) {
             let scope = currentSuiteScopeIdentifier()
             let parsed = parseRuntimeTraits(from: suiteAttr, scopeIdentifier: scope)
-            if !parsed.constraints.isEmpty || parsed.hadInvalidTrait {
-                suites.append(
-                    ScannedSuite(
-                        targetName: targetName,
-                        suitePath: typePathStack,
-                        constraints: parsed.constraints,
-                        location: position(of: Syntax(node))
-                    )
+            suites.append(
+                ScannedSuite(
+                    targetName: targetName,
+                    suitePath: typePathStack,
+                    constraints: parsed.constraints,
+                    location: position(of: Syntax(node))
                 )
-            }
+            )
         }
         return .visitChildren
     }

@@ -32,15 +32,18 @@ public struct TraitResolutionResult: Sendable, Hashable {
     public let tests: [ResolvedStaticTest]
     public let diagnostics: [DiscoveryDiagnostic]
     public let nonSwiftTestingClassScopes: Set<String>
+    public let swiftTestingScopePrefixes: Set<String>
 
     public init(
         tests: [ResolvedStaticTest],
         diagnostics: [DiscoveryDiagnostic],
-        nonSwiftTestingClassScopes: Set<String> = []
+        nonSwiftTestingClassScopes: Set<String> = [],
+        swiftTestingScopePrefixes: Set<String> = []
     ) {
         self.tests = tests
         self.diagnostics = diagnostics
         self.nonSwiftTestingClassScopes = nonSwiftTestingClassScopes
+        self.swiftTestingScopePrefixes = swiftTestingScopePrefixes
     }
 }
 
@@ -115,11 +118,20 @@ public struct TraitResolver: Sendable {
         }
 
         var swiftTestingDirectScopes: Set<String> = []
+        var swiftTestingScopePrefixes: Set<String> = []
         for suite in scanResult.suites where !suite.suitePath.isEmpty {
             swiftTestingDirectScopes.insert("\(suite.targetName)/\(suite.suitePath.joined(separator: "/"))")
+            for depth in 1 ... suite.suitePath.count {
+                let prefix = suite.suitePath.prefix(depth).joined(separator: "/")
+                swiftTestingScopePrefixes.insert("\(suite.targetName)/\(prefix)")
+            }
         }
         for test in scanResult.tests where !test.suitePath.isEmpty {
             swiftTestingDirectScopes.insert("\(test.targetName)/\(test.suitePath.joined(separator: "/"))")
+            for depth in 1 ... test.suitePath.count {
+                let prefix = test.suitePath.prefix(depth).joined(separator: "/")
+                swiftTestingScopePrefixes.insert("\(test.targetName)/\(prefix)")
+            }
         }
 
         var nonSwiftTestingClassScopes: Set<String> = []
@@ -137,7 +149,8 @@ public struct TraitResolver: Sendable {
         return TraitResolutionResult(
             tests: resolvedTests,
             diagnostics: diagnostics,
-            nonSwiftTestingClassScopes: nonSwiftTestingClassScopes
+            nonSwiftTestingClassScopes: nonSwiftTestingClassScopes,
+            swiftTestingScopePrefixes: swiftTestingScopePrefixes
         )
     }
 }

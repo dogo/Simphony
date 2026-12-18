@@ -86,7 +86,8 @@ public struct TestCorrelator: Sendable {
             }
         }
 
-        let swiftTestingScopePrefixes = buildSwiftTestingScopePrefixes(from: staticResult.tests)
+        let swiftTestingScopePrefixes = staticResult.swiftTestingScopePrefixes
+            .union(buildSwiftTestingScopePrefixes(from: staticResult.tests))
         var discoveredTests: [DiscoveredTest] = []
 
         for identifier in enabledIdentifiers {
@@ -229,7 +230,7 @@ public struct TestCorrelator: Sendable {
         guard !nonSwiftTestingClassScopes.isEmpty else {
             return false
         }
-        let components = identifier.split(separator: "/", omittingEmptySubsequences: false)
+        let components = splitOutsideBackticks(identifier[...], separator: "/")
         guard components.count >= 3 else {
             return false
         }
@@ -253,7 +254,7 @@ public struct TestCorrelator: Sendable {
     }
 
     private func isSwiftTestingIdentifier(_ identifier: String) -> Bool {
-        let components = identifier.split(separator: "/", omittingEmptySubsequences: false)
+        let components = splitOutsideBackticks(identifier[...], separator: "/")
         guard components.count >= 2,
               let target = components.first,
               !target.isEmpty,
@@ -277,14 +278,13 @@ public struct TestCorrelator: Sendable {
         guard !component.isEmpty else {
             return false
         }
-        return component
-            .split(separator: ".", omittingEmptySubsequences: false)
+        return splitOutsideBackticks(component, separator: ".")
             .allSatisfy(isValidSwiftIdentifier)
     }
 
     private func isValidSwiftTestingFunctionSignature(_ signature: Substring) -> Bool {
         guard signature.hasSuffix(")"),
-              let openParen = signature.firstIndex(of: "(")
+              let openParen = firstIndexOutsideBackticks(of: "(", in: signature)
         else {
             return false
         }
@@ -306,13 +306,51 @@ public struct TestCorrelator: Sendable {
             return false
         }
 
-        let labels = params.dropLast().split(separator: ":", omittingEmptySubsequences: false)
+        let labels = splitOutsideBackticks(params.dropLast(), separator: ":")
         guard !labels.isEmpty else {
             return false
         }
         return labels.allSatisfy { label in
             label == "_" || isValidSwiftIdentifier(label)
         }
+    }
+
+    private func splitOutsideBackticks(_ text: Substring, separator: Character) -> [Substring] {
+        var parts: [Substring] = []
+        var segmentStart = text.startIndex
+        var inBackticks = false
+        var index = text.startIndex
+
+        while index < text.endIndex {
+            let ch = text[index]
+            if ch == "`" {
+                inBackticks.toggle()
+            } else if ch == separator, !inBackticks {
+                parts.append(text[segmentStart ..< index])
+                segmentStart = text.index(after: index)
+            }
+            index = text.index(after: index)
+        }
+
+        parts.append(text[segmentStart ..< text.endIndex])
+        return parts
+    }
+
+    private func firstIndexOutsideBackticks(of target: Character, in text: Substring) -> Substring.Index? {
+        var inBackticks = false
+        var index = text.startIndex
+
+        while index < text.endIndex {
+            let ch = text[index]
+            if ch == "`" {
+                inBackticks.toggle()
+            } else if ch == target, !inBackticks {
+                return index
+            }
+            index = text.index(after: index)
+        }
+
+        return nil
     }
 
     private func isValidSwiftIdentifier(_ raw: Substring) -> Bool {
