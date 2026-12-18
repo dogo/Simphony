@@ -1,4 +1,5 @@
 import SimphonyModel
+import SwiftParser
 
 public enum DiscoveryValidationMode: String, Sendable, Hashable, Codable {
     case validated
@@ -315,19 +316,14 @@ public struct TestCorrelator: Sendable {
     }
 
     private func isValidSwiftIdentifier(_ raw: Substring) -> Bool {
-        let text: Substring = if raw.count >= 2, raw.hasPrefix("`"), raw.hasSuffix("`") {
-            raw.dropFirst().dropLast()
-        } else {
-            raw
-        }
-        guard let first = text.unicodeScalars.first else {
+        guard !raw.isEmpty else {
             return false
         }
-        guard first == "_" || first.properties.isXIDStart else {
-            return false
+        let candidate = String(raw)
+        if candidate == "self" {
+            return true
         }
-        return text.unicodeScalars.dropFirst().allSatisfy { scalar in
-            scalar == "_" || scalar.properties.isXIDContinue
-        }
+        return candidate.isValidSwiftIdentifier(for: .memberAccess)
+            || candidate.isValidSwiftIdentifier(for: .variableName)
     }
 }
