@@ -34,7 +34,7 @@ struct SimphonyCLITests {
         case binaryNotFound
     }
 
-    @Test("Prints version 0.2.2 and exits 0")
+    @Test("Prints version 0.3.0 and exits 0")
     func printsVersion() async throws {
         let binary = try Self.findSimphonyBinary()
         let output = try await SystemProcessRunner().run(
@@ -42,7 +42,7 @@ struct SimphonyCLITests {
             arguments: ["--version"]
         )
         #expect(output.exitCode == 0)
-        #expect(output.stdoutString.trimmingCharacters(in: .whitespacesAndNewlines) == "0.2.2")
+        #expect(output.stdoutString.trimmingCharacters(in: .whitespacesAndNewlines) == "0.3.0")
     }
 
     @Test("Prints top-level help listing test, plan, and doctor subcommands")
@@ -147,6 +147,40 @@ struct SimphonyCLITests {
         #expect(stdout.contains("-enumerate-tests"))
         #expect(stdout.contains("test-without-building"))
         #expect(stdout.contains("'/tmp/simphony path with spaces/tmp/DerivedData'"))
+        // Dry-run must show the shared package directory the real run passes to every xcodebuild step.
+        let xcodebuildLines = stdout.split(separator: "\n").filter { $0.contains("build-for-testing") || $0.contains("test-without-building") }
+        #expect(xcodebuildLines.count == 3)
+        for line in xcodebuildLines {
+            #expect(line.contains("-clonedSourcePackagesDirPath '/tmp/simphony path with spaces/tmp/SourcePackages'"))
+            #expect(line.contains("-skipPackageUpdates") == !line.contains("build-for-testing"))
+        }
+    }
+
+    @Test("Dry-run uses --source-packages-path as the package directory for every xcodebuild step")
+    func dryRunUsesSourcePackagesPath() async throws {
+        let binary = try Self.findSimphonyBinary()
+        let projectPath = Self.repoRoot
+            .appendingPathComponent("Fixtures/XcodeProject/PoC1Fixture.xcodeproj")
+            .path
+
+        let output = try await SystemProcessRunner().run(
+            executable: binary.path,
+            arguments: [
+                "test",
+                "--project", projectPath,
+                "--scheme", "PoC1FixtureTests",
+                "--only-testing", "PoC1FixtureTests/TopLevelRuntimeTests/unconstrainedRunsEverywhere()",
+                "--source-packages-path", "/tmp/spm-cache",
+                "--dry-run",
+            ]
+        )
+
+        #expect(output.exitCode == 0)
+        let xcodebuildLines = output.stdoutString.split(separator: "\n").filter { $0.contains("build-for-testing") || $0.contains("test-without-building") }
+        #expect(xcodebuildLines.count == 3)
+        for line in xcodebuildLines {
+            #expect(line.contains("-clonedSourcePackagesDirPath /tmp/spm-cache"))
+        }
     }
 
     @Test("Plan refuses to overwrite plan.json when output directory is locked by an active run")

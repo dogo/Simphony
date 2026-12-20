@@ -25,6 +25,7 @@ struct ConfigurationAndExitCodeTests {
         execution:
           parallelism: 2
           reuseBuild: false
+          sourcePackagesPath: .cache/yaml-spm
         report:
           formats: [json]
           output: .custom/out
@@ -36,7 +37,8 @@ struct ConfigurationAndExitCodeTests {
             requestedDevice: "iPhone 15 Pro",
             runtimeFilters: ["27.3"],
             parallelism: 4,
-            missingRuntime: "fail"
+            missingRuntime: "fail",
+            sourcePackagesPath: ".cache/cli-spm"
         )
 
         let config = try loader.resolve(yamlString: yaml, overrides: overrides)
@@ -52,6 +54,8 @@ struct ConfigurationAndExitCodeTests {
         #expect(config.reuseBuild == false)
         #expect(config.reportFormats == [.json])
         #expect(config.outputDirectory == ".custom/out")
+        #expect(config.sourcePackagesPath == ".cache/cli-spm")
+        #expect(try loader.resolve(yamlString: yaml).sourcePackagesPath == ".cache/yaml-spm")
     }
 
     @Test("Rejects mutually exclusive project and workspace, bad versions, and unsupported schema")

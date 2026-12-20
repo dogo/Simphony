@@ -103,6 +103,7 @@ struct TestCommand: AsyncParsableCommand {
         print("  " + ShellQuoter.formatCommand("xcodebuild", arguments: showDestArgs))
 
         let sharedDD = "\(config.outputDirectory)/tmp/DerivedData"
+        let sourcePackagesDir = config.sourcePackagesPath ?? "\(config.outputDirectory)/tmp/SourcePackages"
         let primaryUDID = plan.groups.last?.deviceUDID
         if let primaryUDID {
             let buildArgs = XcodebuildCommandBuilder.buildForTestingArguments(
@@ -111,7 +112,8 @@ struct TestCommand: AsyncParsableCommand {
                 configuration: config.buildConfiguration,
                 derivedDataPath: sharedDD,
                 destinationUDID: primaryUDID,
-                enableCodeCoverage: config.coverage.enabled
+                enableCodeCoverage: config.coverage.enabled,
+                clonedSourcePackagesDirPath: sourcePackagesDir
             )
             print("  " + ShellQuoter.formatCommand("xcodebuild", arguments: buildArgs))
 
@@ -121,7 +123,8 @@ struct TestCommand: AsyncParsableCommand {
                 configuration: config.buildConfiguration,
                 derivedDataPath: sharedDD,
                 destinationUDID: primaryUDID,
-                outputPath: "\(config.outputDirectory)/tmp/enumeration.json"
+                outputPath: "\(config.outputDirectory)/tmp/enumeration.json",
+                clonedSourcePackagesDirPath: sourcePackagesDir
             )
             print("  " + ShellQuoter.formatCommand("xcodebuild", arguments: enumArgs))
         }
@@ -138,7 +141,8 @@ struct TestCommand: AsyncParsableCommand {
                     configuration: config.buildConfiguration,
                     derivedDataPath: groupDD,
                     destinationUDID: group.deviceUDID,
-                    enableCodeCoverage: config.coverage.enabled
+                    enableCodeCoverage: config.coverage.enabled,
+                    clonedSourcePackagesDirPath: sourcePackagesDir
                 )
                 print("  " + ShellQuoter.formatCommand("xcodebuild", arguments: rebuildArgs))
                 let reEnumArgs = XcodebuildCommandBuilder.enumerateTestsArguments(
@@ -147,7 +151,8 @@ struct TestCommand: AsyncParsableCommand {
                     configuration: config.buildConfiguration,
                     derivedDataPath: groupDD,
                     destinationUDID: group.deviceUDID,
-                    outputPath: "\(config.outputDirectory)/tmp/enumeration-\(slug).json"
+                    outputPath: "\(config.outputDirectory)/tmp/enumeration-\(slug).json",
+                    clonedSourcePackagesDirPath: sourcePackagesDir
                 )
                 print("  " + ShellQuoter.formatCommand("xcodebuild", arguments: reEnumArgs))
             } else if config.parallelism > 1 || !config.reuseBuild {
@@ -167,7 +172,8 @@ struct TestCommand: AsyncParsableCommand {
                 destinationUDID: group.deviceUDID,
                 onlyTestingResponseFile: "\(config.outputDirectory)/tmp/only-\(slug).txt",
                 resultBundlePath: xcresultPath,
-                enableCodeCoverage: config.coverage.enabled
+                enableCodeCoverage: config.coverage.enabled,
+                clonedSourcePackagesDirPath: sourcePackagesDir
             )
             print("  " + ShellQuoter.formatCommand("xcodebuild", arguments: args) + " # \(group.testIdentifiers.count) test(s)")
         }

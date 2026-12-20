@@ -941,6 +941,15 @@ struct XcodebuildExecutorTests {
         #expect(buildCommands.count == 2)
         // Initial enumeration on primary + re-enumeration after rebuilding iOS 17.0 = 2 enumerations.
         #expect(enumCommands.count == 2)
+
+        // Every xcodebuild step must reuse the packages cloned by build-for-testing instead of resolving them again.
+        let xcodebuildCommands = runner.commands.filter { $0.contains("build-for-testing") || $0.contains("test-without-building") }
+        #expect(xcodebuildCommands.count == 6)
+        let packageDirs = xcodebuildCommands.map { cmd -> String? in
+            cmd.firstIndex(of: "-clonedSourcePackagesDirPath").map { cmd[$0 + 1] }
+        }
+        #expect(!packageDirs.contains(nil))
+        #expect(Set(packageDirs).count == 1)
     }
 
     @Test("Rejects concurrent invocation on the same output directory via exclusive lock")
@@ -1207,6 +1216,7 @@ struct XcodebuildExecutorTests {
         let config = SimphonyConfiguration(
             container: .project(Self.poc1ProjectPath),
             scheme: "PoC1FixtureTests",
+            sourcePackagesPath: "/simphony-test/spm-cache",
             coverage: CoverageConfiguration(enabled: true, formats: [.json, .cobertura]),
             outputDirectory: tempOut.path,
             onlyTesting: ["PoC1FixtureExtraTests"]
@@ -1214,6 +1224,16 @@ struct XcodebuildExecutorTests {
 
         let outcome = try await executor.execute(configuration: config)
         #expect(outcome.exitCode == .success)
+
+        // A configured package directory replaces the per-run one in every xcodebuild step.
+        let packageCommands = runner.commands.filter { $0.contains("build-for-testing") || $0.contains("test-without-building") }
+        #expect(packageCommands.count == 4)
+        for cmd in packageCommands {
+            let idx = try #require(cmd.firstIndex(of: "-clonedSourcePackagesDirPath"))
+            #expect(cmd[idx + 1] == "/simphony-test/spm-cache")
+            // Only build-for-testing may fetch packages; later steps reuse its checkouts.
+            #expect(cmd.contains("-skipPackageUpdates") == !cmd.contains("build-for-testing"))
+        }
 
         // Verify stale artifacts were cleaned.
         #expect(!FileManager.default.fileExists(atPath: staleXCResult.path))

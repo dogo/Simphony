@@ -50,9 +50,10 @@ public enum XcodebuildCommandBuilder {
         configuration: String,
         derivedDataPath: String,
         destinationUDID: String,
-        outputPath: String
+        outputPath: String,
+        clonedSourcePackagesDirPath: String? = nil
     ) -> [String] {
-        [
+        var args = [
             "test-without-building",
             "-enumerate-tests",
             "-test-enumeration-format", "json",
@@ -66,6 +67,11 @@ public enum XcodebuildCommandBuilder {
                 "-derivedDataPath", derivedDataPath,
                 "-destination", "id=\(destinationUDID)",
             ]
+        if let clonedSourcePackagesDirPath {
+            // Packages were already cloned there by build-for-testing: reuse them without fetching from the remote.
+            args.append(contentsOf: ["-clonedSourcePackagesDirPath", clonedSourcePackagesDirPath, "-skipPackageUpdates"])
+        }
+        return args
     }
 
     public static func testWithoutBuildingArguments(
@@ -76,7 +82,8 @@ public enum XcodebuildCommandBuilder {
         destinationUDID: String,
         onlyTestingResponseFile: String,
         resultBundlePath: String,
-        enableCodeCoverage: Bool = false
+        enableCodeCoverage: Bool = false,
+        clonedSourcePackagesDirPath: String? = nil
     ) -> [String] {
         var args = ["test-without-building"]
             + containerArguments(for: container)
@@ -88,6 +95,10 @@ public enum XcodebuildCommandBuilder {
                 "-only-testing", "@\(onlyTestingResponseFile)",
                 "-resultBundlePath", resultBundlePath,
             ]
+        if let clonedSourcePackagesDirPath {
+            // Packages were already cloned there by build-for-testing: reuse them without fetching from the remote.
+            args.append(contentsOf: ["-clonedSourcePackagesDirPath", clonedSourcePackagesDirPath, "-skipPackageUpdates"])
+        }
         if enableCodeCoverage {
             args.append(contentsOf: ["-enableCodeCoverage", "YES"])
         }

@@ -197,7 +197,8 @@ public struct XcodebuildExecutor: Sendable {
 
         // Step 1: build-for-testing into shared DerivedData with a stable SourcePackages checkout root
         let sharedDerivedData = tmpDir.appendingPathComponent("DerivedData", isDirectory: true)
-        let sharedSourcePackagesDir = tmpDir.appendingPathComponent("SourcePackages", isDirectory: true)
+        let sharedSourcePackagesDir = configuration.sourcePackagesPath.map { URL(fileURLWithPath: $0, isDirectory: true) }
+            ?? tmpDir.appendingPathComponent("SourcePackages", isDirectory: true)
         let buildLogURL = logsDir.appendingPathComponent("build.log")
         let buildArgs = XcodebuildCommandBuilder.buildForTestingArguments(
             container: configuration.container,
@@ -246,7 +247,8 @@ public struct XcodebuildExecutor: Sendable {
             configuration: configuration.buildConfiguration,
             derivedDataPath: sharedDerivedData.path,
             destinationUDID: buildDestinationUDID,
-            outputPath: enumerationPath
+            outputPath: enumerationPath,
+            clonedSourcePackagesDirPath: sharedSourcePackagesDir.path
         )
         logVerbose(configuration, "Enumerating authoritative tests via xcodebuild -enumerate-tests...")
         let enumOutput: ProcessOutput
@@ -692,6 +694,7 @@ public struct XcodebuildExecutor: Sendable {
                     group: group,
                     configuration: configuration,
                     derivedData: groupDerivedData,
+                    sharedSourcePackagesDir: sharedSourcePackagesDir,
                     slug: slug,
                     logsDir: logsDir,
                     tmpDir: tmpDir
@@ -730,7 +733,8 @@ public struct XcodebuildExecutor: Sendable {
                 destinationUDID: group.deviceUDID,
                 onlyTestingResponseFile: responseFileURL.path,
                 resultBundlePath: xcresultURL.path,
-                enableCodeCoverage: configuration.coverage.enabled
+                enableCodeCoverage: configuration.coverage.enabled,
+                clonedSourcePackagesDirPath: sharedSourcePackagesDir.path
             )
 
             logVerbose(configuration, "Running \(group.testIdentifiers.count) test(s) on \(group.runtimeName) (\(group.deviceName))...")
@@ -790,6 +794,7 @@ public struct XcodebuildExecutor: Sendable {
                         group: group,
                         configuration: configuration,
                         derivedData: fallbackDD,
+                        sharedSourcePackagesDir: sharedSourcePackagesDir,
                         slug: "fallback-\(slug)",
                         logsDir: logsDir,
                         tmpDir: tmpDir
@@ -819,7 +824,8 @@ public struct XcodebuildExecutor: Sendable {
                         destinationUDID: group.deviceUDID,
                         onlyTestingResponseFile: responseFileURL.path,
                         resultBundlePath: xcresultURL.path,
-                        enableCodeCoverage: configuration.coverage.enabled
+                        enableCodeCoverage: configuration.coverage.enabled,
+                        clonedSourcePackagesDirPath: sharedSourcePackagesDir.path
                     )
                     testOutput = try await processRunner.run(executable: xcodebuildPath, arguments: retryArgs)
                     try writeCombinedLog(testOutput, to: logURL)
@@ -1093,6 +1099,7 @@ public struct XcodebuildExecutor: Sendable {
         group: ExecutionGroup,
         configuration: SimphonyConfiguration,
         derivedData: URL,
+        sharedSourcePackagesDir: URL,
         slug: String,
         logsDir: URL,
         tmpDir: URL
@@ -1106,7 +1113,8 @@ public struct XcodebuildExecutor: Sendable {
             configuration: configuration.buildConfiguration,
             derivedDataPath: derivedData.path,
             destinationUDID: group.deviceUDID,
-            outputPath: enumPath
+            outputPath: enumPath,
+            clonedSourcePackagesDirPath: sharedSourcePackagesDir.path
         )
         let output = try await processRunner.run(executable: xcodebuildPath, arguments: args)
         let logURL = logsDir.appendingPathComponent("enumerate-\(slug).log")
