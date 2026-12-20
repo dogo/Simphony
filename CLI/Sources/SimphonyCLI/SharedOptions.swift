@@ -54,6 +54,9 @@ struct SharedExecutionOptions: ParsableArguments {
     @Flag(name: .long, help: "Rebuild test products per simulator destination instead of reusing a single build.")
     var noReuseBuild = false
 
+    @Option(name: .long, help: "Directory where Swift packages are cloned, kept between runs (default: a fresh directory per run).")
+    var sourcePackagesPath: String?
+
     func makeOverrides(
         coverageEnabled: Bool = false,
         coverageFormats: [String]? = nil
@@ -93,6 +96,7 @@ struct SharedExecutionOptions: ParsableArguments {
             skipTesting: skipTesting,
             missingRuntime: missingRuntime,
             reuseBuild: noReuseBuild ? false : nil,
+            sourcePackagesPath: sourcePackagesPath,
             verbose: verbose,
             dryRun: dryRun
         )

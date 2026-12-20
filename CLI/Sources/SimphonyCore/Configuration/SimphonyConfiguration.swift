@@ -96,6 +96,7 @@ public struct CLIConfigurationOverrides: Sendable, Hashable {
     public var skipTesting: [String]
     public var missingRuntime: String?
     public var reuseBuild: Bool?
+    public var sourcePackagesPath: String?
     public var verbose: Bool
     public var dryRun: Bool
 
@@ -116,6 +117,7 @@ public struct CLIConfigurationOverrides: Sendable, Hashable {
         skipTesting: [String] = [],
         missingRuntime: String? = nil,
         reuseBuild: Bool? = nil,
+        sourcePackagesPath: String? = nil,
         verbose: Bool = false,
         dryRun: Bool = false
     ) {
@@ -135,6 +137,7 @@ public struct CLIConfigurationOverrides: Sendable, Hashable {
         self.skipTesting = skipTesting
         self.missingRuntime = missingRuntime
         self.reuseBuild = reuseBuild
+        self.sourcePackagesPath = sourcePackagesPath
         self.verbose = verbose
         self.dryRun = dryRun
     }
@@ -152,6 +155,8 @@ public struct SimphonyConfiguration: Sendable, Hashable {
     public let preferredDevices: [String]
     public let parallelism: Int
     public let reuseBuild: Bool
+    /// Where xcodebuild clones Swift packages; nil keeps them in the run's tmp directory.
+    public let sourcePackagesPath: String?
     public let reportFormats: [ReportFormat]
     public let coverage: CoverageConfiguration
     public let outputDirectory: String
@@ -173,6 +178,7 @@ public struct SimphonyConfiguration: Sendable, Hashable {
         preferredDevices: [String] = [],
         parallelism: Int = 1,
         reuseBuild: Bool = true,
+        sourcePackagesPath: String? = nil,
         reportFormats: [ReportFormat] = [.console, .json, .junit],
         coverage: CoverageConfiguration = CoverageConfiguration(),
         outputDirectory: String = ".simphony/results",
@@ -193,6 +199,7 @@ public struct SimphonyConfiguration: Sendable, Hashable {
         self.preferredDevices = preferredDevices
         self.parallelism = parallelism
         self.reuseBuild = reuseBuild
+        self.sourcePackagesPath = sourcePackagesPath
         self.reportFormats = reportFormats
         self.coverage = coverage
         self.outputDirectory = outputDirectory
@@ -228,6 +235,7 @@ public struct ConfigurationLoader: Sendable {
         struct ExecutionSection: Decodable {
             let parallelism: Int?
             let reuseBuild: Bool?
+            let sourcePackagesPath: String?
         }
 
         struct ReportSection: Decodable {
@@ -393,6 +401,7 @@ public struct ConfigurationLoader: Sendable {
             preferredDevices: yamlDoc?.simulator?.preferredDevices ?? [],
             parallelism: parallelism,
             reuseBuild: reuseBuild,
+            sourcePackagesPath: overrides.sourcePackagesPath ?? yamlDoc?.execution?.sourcePackagesPath,
             reportFormats: formats,
             coverage: coverage,
             outputDirectory: outputDirectory,

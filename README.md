@@ -156,6 +156,7 @@ simulator:
 execution:
   parallelism: 1
   reuseBuild: true
+  sourcePackagesPath: .simphony/SourcePackages # optional; --source-packages-path. Reuses Swift package checkouts across runs
 report:
   formats: [json, junit]
   output: .simphony/results
