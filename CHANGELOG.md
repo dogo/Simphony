@@ -2,6 +2,16 @@
 
 All notable changes to Simphony will be documented in this file.
 
+## [0.3.0] - 2026-12-20
+
+### Added
+- `--source-packages-path` option and `execution.sourcePackagesPath` in `simphony.yml` to clone Swift packages into a fixed directory and reuse the checkouts across runs (default: a fresh directory per run).
+- `scripts/validate-package-reuse.sh`, an end-to-end scenario that fails if Swift packages are fetched again after `build-for-testing`.
+
+### Fixed
+- Pass `-clonedSourcePackagesDirPath` (with `-skipPackageUpdates`) to `-enumerate-tests` and `test-without-building`, so they reuse the packages cloned by `build-for-testing` instead of resolving and cloning them again under `DerivedData/SourcePackages` (doubling time and disk use, and failing on flaky network/SSH access after a successful build).
+- `--dry-run` now prints the same package directory as a real run.
+
 ## [0.2.2] - 2026-12-18
 
 ### Fixed

@@ -1,7 +1,7 @@
 class Simphony < Formula
   desc "Orchestrate your Swift Testing tests across Apple simulator runtimes"
   homepage "https://github.com/dogo/Simphony"
-  url "https://github.com/dogo/Simphony/releases/download/v0.2.2/simphony-0.2.2-macos-universal.tar.gz"
+  url "https://github.com/dogo/Simphony/releases/download/v0.3.0/simphony-0.3.0-macos-universal.tar.gz"
   # Updated automatically by scripts/package-release.sh and .github/workflows/release.yml
   sha256 "REPLACE_WITH_RELEASE_SHA256"
   license "MIT"

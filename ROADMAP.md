@@ -2,7 +2,7 @@
 
 This document outlines the planned direction and milestone priorities for Simphony. Items are ordered by priority rather than fixed dates and may evolve based on Apple toolchain changes and community feedback.
 
-> **Current version:** `v0.2.2` — see [CHANGELOG.md](CHANGELOG.md) for released features and fixes.
+> **Current version:** `v0.3.0` — see [CHANGELOG.md](CHANGELOG.md) for released features and fixes.
 
 ---
 
