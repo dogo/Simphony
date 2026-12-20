@@ -21,11 +21,16 @@ This document outlines the planned direction and milestone priorities for Simpho
 - Per-runtime coverage availability checks and explicit partial-coverage reporting.
 - Swift Package Index metadata and badges.
 
+### v0.3.0 — Shared Swift Package Checkouts
+- `build-for-testing`, `-enumerate-tests`, and `test-without-building` share one Swift package checkout directory, so packages are resolved and cloned once per run.
+- `--source-packages-path` / `execution.sourcePackagesPath` to reuse package checkouts across runs.
+- End-to-end package reuse scenario (`scripts/validate-package-reuse.sh`).
+
 ---
 
 ## Upcoming
 
-### v0.3 — Standalone Swift Package Support
+### v0.4 — Standalone Swift Package Support
 Make Simphony work seamlessly for library and SDK authors developing standalone Swift packages without requiring a generated `.xcodeproj` or `.xcworkspace`.
 
 - [ ] **Package discovery:** Resolve Swift Testing targets and source files directly from `Package.swift` (via `swift package dump-package` or package manifest inspection).
@@ -33,14 +38,14 @@ Make Simphony work seamlessly for library and SDK authors developing standalone 
 - [ ] **Build, enumerate, and execute:** Orchestrate `xcodebuild` package schemes with build reuse, `-enumerate-tests`, bounded parallelism, unified `.xcresult`, and `--coverage`.
 - [ ] **Integration fixtures & CI:** Add standalone SPM fixture packages tested across multiple iOS simulator runtimes in CI.
 
-### v0.4 — Expressive Runtime Constraints & Selection Policies
+### v0.5 — Expressive Runtime Constraints & Selection Policies
 Expand how tests declare version compatibility and how the CLI expands constraints into target runtimes.
 
 - [ ] **Version ranges & bounds:** Support expressive version constraints in `SimphonyModel` and `.runtime(...)` (such as minimum/maximum bounds and closed/half-open ranges, e.g. iOS 18+ or `18..<26`), with exact `AND` intersection, static `SwiftSyntax` parsing, and runtime `Cmd+U` evaluation.
 - [ ] **`all-matching` selection policy:** Implement `runtime.selection: all-matching` (in `simphony.yml` and CLI flags) alongside `latest-patch`, allowing execution against every installed minor/patch runtime matching a constraint.
 - [ ] **Enhanced planning diagnostics:** Surface clearer diagnostics for empty range intersections and expanded runtime resolution in `simphony plan` and `plan.json`.
 
-### v0.5 — Execution & CI Ergonomics
+### v0.6 — Execution & CI Ergonomics
 Improve day-to-day developer experience and CI/CD integration for teams running Simphony at scale.
 
 - [ ] **Automatic retries:** Configurable per-runtime retry policy for flaky tests, with retry attempts and flaky-pass indicators recorded in `report.json`, `junit.xml`, and console output.
@@ -48,7 +53,7 @@ Improve day-to-day developer experience and CI/CD integration for teams running 
 - [ ] **GitHub Actions integration:** Provide an official reusable action / workflow recipes for installing `simphony`, running multi-runtime matrices, and publishing reports and coverage.
 - [ ] **Project scaffolding (`simphony init`):** Generate a starter `simphony.yml` by inspecting local projects/packages, schemes, and installed simulator runtimes.
 
-### v0.6+ — Multi-Platform, Device Matrix & v1.0 Readiness
+### v0.7+ — Multi-Platform, Device Matrix & v1.0 Readiness
 Broaden platform reach and stabilize schemas and public APIs for `v1.0.0`.
 
 - [ ] **Additional Apple platforms:** Extend `RuntimePlatform` and orchestration beyond iOS to `tvOS`, `watchOS`, `visionOS`, and host `macOS` test runs where applicable.
