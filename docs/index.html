@@ -1,0 +1,546 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Simphony — Multi-Runtime Swift Testing Orchestrator for iOS</title>
+  <meta name="description" content="Declare which iOS simulator runtimes your Swift Testing suites require with .runtime(...), build once, run in parallel, and merge XCResult + Cobertura/JSON coverage." />
+  <meta property="og:title" content="Simphony — Swift Testing across iOS Simulator Runtimes" />
+  <meta property="og:description" content="Declarative .runtime(...) traits for Swift Testing with single-build reuse, parallel execution, and combined coverage." />
+  <meta property="og:type" content="website" />
+  <meta property="og:url" content="https://dogo.github.io/Simphony/" />
+  <style>
+    :root {
+      --bg: #0b0c10;
+      --bg-elev: #13151d;
+      --bg-code: #0e1017;
+      --border: rgba(255, 255, 255, 0.08);
+      --border-strong: rgba(255, 255, 255, 0.16);
+      --text: #f1f5f9;
+      --muted: #9aa4b5;
+      --swift: #f05138;
+      --swift-soft: rgba(240, 81, 56, 0.14);
+      --blue: #38bdf8;
+      --green: #22c55e;
+      --radius: 14px;
+      --max: 1120px;
+      --mono: ui-monospace, "SF Mono", Menlo, Monaco, Consolas, monospace;
+    }
+
+    * { box-sizing: border-box; }
+
+    html {
+      scroll-behavior: smooth;
+      background: var(--bg);
+      color: var(--text);
+      font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "SF Pro Display", "Segoe UI", Roboto, sans-serif;
+      -webkit-font-smoothing: antialiased;
+    }
+
+    body {
+      margin: 0;
+      line-height: 1.6;
+      background:
+        radial-gradient(850px 460px at 50% -120px, rgba(240, 81, 56, 0.16), transparent 70%),
+        radial-gradient(600px 360px at 88% 18%, rgba(56, 189, 248, 0.1), transparent 70%),
+        var(--bg);
+    }
+
+    a { color: #fb923c; text-decoration: none; }
+    a:hover { text-decoration: underline; }
+
+    .container { max-width: var(--max); margin: 0 auto; padding: 0 24px; }
+
+    header {
+      position: sticky;
+      top: 0;
+      z-index: 40;
+      backdrop-filter: blur(14px);
+      -webkit-backdrop-filter: blur(14px);
+      background: rgba(11, 12, 16, 0.8);
+      border-bottom: 1px solid var(--border);
+    }
+
+    .nav {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      height: 62px;
+      gap: 16px;
+    }
+
+    .brand {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      font-weight: 700;
+      font-size: 1.05rem;
+      color: var(--text);
+    }
+
+    .brand-mark {
+      width: 28px;
+      height: 28px;
+      border-radius: 8px;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      background: linear-gradient(135deg, #f05138, #fb923c);
+      color: #fff;
+      font-weight: 800;
+      font-size: 0.9rem;
+    }
+
+    .nav-links {
+      display: flex;
+      align-items: center;
+      gap: 22px;
+      font-size: 0.9rem;
+    }
+
+    .nav-links a { color: var(--muted); }
+    .nav-links a:hover { color: var(--text); text-decoration: none; }
+
+    .hero { padding: 74px 0 48px; text-align: center; }
+
+    .pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      padding: 6px 14px;
+      border-radius: 999px;
+      background: var(--swift-soft);
+      border: 1px solid rgba(240, 81, 56, 0.35);
+      color: #fed7aa;
+      font-size: 0.82rem;
+      font-weight: 600;
+      margin-bottom: 20px;
+      font-family: var(--mono);
+    }
+
+    h1 {
+      font-size: clamp(2.1rem, 4.8vw, 3.5rem);
+      line-height: 1.08;
+      letter-spacing: -0.03em;
+      margin: 0 auto 18px;
+      max-width: 860px;
+    }
+
+    .grad {
+      background: linear-gradient(135deg, #ffffff 28%, #fdba74 72%, #f05138 100%);
+      -webkit-background-clip: text;
+      -webkit-text-fill-color: transparent;
+    }
+
+    .subtitle {
+      font-size: clamp(1rem, 2vw, 1.18rem);
+      color: var(--muted);
+      max-width: 720px;
+      margin: 0 auto 30px;
+    }
+
+    .cta-row {
+      display: flex;
+      flex-wrap: wrap;
+      justify-content: center;
+      gap: 12px;
+      margin-bottom: 44px;
+    }
+
+    .btn {
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      padding: 12px 22px;
+      border-radius: 10px;
+      font-weight: 600;
+      font-size: 0.95rem;
+      transition: transform 0.15s ease;
+    }
+
+    .btn:hover { text-decoration: none; transform: translateY(-1px); }
+
+    .btn-primary {
+      background: linear-gradient(135deg, #ea580c, #f05138);
+      color: #fff;
+      box-shadow: 0 10px 28px -10px rgba(240, 81, 56, 0.75);
+    }
+
+    .btn-secondary {
+      background: var(--bg-elev);
+      color: var(--text);
+      border: 1px solid var(--border-strong);
+    }
+
+    /* Split code + terminal showcase */
+    .hero-split {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 18px;
+      text-align: left;
+    }
+
+    .panel {
+      background: var(--bg-code);
+      border: 1px solid var(--border-strong);
+      border-radius: 16px;
+      overflow: hidden;
+      box-shadow: 0 24px 60px -22px rgba(0, 0, 0, 0.8);
+    }
+
+    .panel-bar {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 10px 16px;
+      border-bottom: 1px solid var(--border);
+      background: rgba(255, 255, 255, 0.02);
+      font-family: var(--mono);
+      font-size: 0.8rem;
+      color: var(--muted);
+    }
+
+    .dots { display: flex; gap: 6px; align-items: center; }
+    .dots span { width: 9px; height: 9px; border-radius: 50%; display: inline-block; }
+
+    pre {
+      margin: 0;
+      padding: 18px 20px;
+      overflow-x: auto;
+      font-family: var(--mono);
+      font-size: 0.84rem;
+      line-height: 1.55;
+      color: #e2e8f0;
+    }
+
+    .kw { color: #f472b6; }
+    .ty { color: #7dd3fc; }
+    .cm { color: #64748b; }
+    .num { color: #fcd34d; }
+    .ok { color: #4ade80; }
+
+    section { padding: 68px 0; }
+
+    .section-head {
+      text-align: center;
+      max-width: 680px;
+      margin: 0 auto 40px;
+    }
+
+    h2 {
+      font-size: clamp(1.6rem, 3vw, 2.2rem);
+      letter-spacing: -0.02em;
+      margin: 0 0 10px;
+    }
+
+    .section-head p { color: var(--muted); margin: 0; }
+
+    .install-card {
+      max-width: 780px;
+      margin: 0 auto;
+      background: var(--bg-elev);
+      border: 1px solid var(--border-strong);
+      border-radius: 16px;
+      overflow: hidden;
+    }
+
+    .tab-bar {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      padding: 10px 14px;
+      border-bottom: 1px solid var(--border);
+    }
+
+    .tabs { display: flex; flex-wrap: wrap; gap: 6px; }
+
+    .tab-btn {
+      background: transparent;
+      color: var(--muted);
+      border: 1px solid transparent;
+      border-radius: 8px;
+      padding: 6px 12px;
+      font-size: 0.84rem;
+      font-weight: 600;
+      cursor: pointer;
+    }
+
+    .tab-btn:hover { color: var(--text); }
+    .tab-btn.active {
+      background: var(--swift-soft);
+      color: #fed7aa;
+      border-color: rgba(240, 81, 56, 0.45);
+    }
+
+    .copy-btn {
+      background: var(--bg-code);
+      color: var(--muted);
+      border: 1px solid var(--border-strong);
+      border-radius: 8px;
+      padding: 5px 11px;
+      font-size: 0.8rem;
+      font-weight: 600;
+      cursor: pointer;
+    }
+
+    .copy-btn:hover { color: var(--text); border-color: var(--swift); }
+
+    .grid-3 {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(270px, 1fr));
+      gap: 18px;
+    }
+
+    .card {
+      background: var(--bg-elev);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      padding: 24px;
+    }
+
+    .card h3 { margin: 0 0 8px; font-size: 1.05rem; }
+    .card p { margin: 0; color: var(--muted); font-size: 0.92rem; }
+    .card code { font-family: var(--mono); font-size: 0.85em; color: #fdba74; }
+
+    footer {
+      border-top: 1px solid var(--border);
+      padding: 36px 0 48px;
+      text-align: center;
+      color: var(--muted);
+      font-size: 0.88rem;
+    }
+
+    .footer-links {
+      display: flex;
+      justify-content: center;
+      flex-wrap: wrap;
+      gap: 20px;
+      margin-bottom: 10px;
+    }
+
+    @media (max-width: 880px) {
+      .hero-split { grid-template-columns: 1fr; }
+      .nav-links .hide-sm { display: none; }
+    }
+  </style>
+</head>
+<body>
+  <header>
+    <div class="container nav">
+      <a class="brand" href="#">
+        <span class="brand-mark">S</span>
+        <span>Simphony</span>
+      </a>
+      <nav class="nav-links">
+        <a class="hide-sm" href="#features">Features</a>
+        <a class="hide-sm" href="#install">Install</a>
+        <a href="https://swiftpackageindex.com/dogo/Simphony" target="_blank" rel="noopener">Swift Package Index</a>
+        <a href="https://github.com/dogo/Simphony" target="_blank" rel="noopener">GitHub</a>
+      </nav>
+    </div>
+  </header>
+
+  <main>
+    <section class="hero">
+      <div class="container">
+        <div class="pill" id="verPill">Swift 6.0+ · macOS 14+ · Zero SPM Dependencies</div>
+
+        <h1>
+          <span class="grad">Orchestrate Swift Testing across iOS simulator runtimes.</span>
+        </h1>
+
+        <p class="subtitle">
+          Declarative, Robolectric-style <code>.runtime(...)</code> traits for Swift Testing. Build once, run tests in parallel across simulators, and get unified XCResult, JUnit XML, and combined line coverage.
+        </p>
+
+        <div class="cta-row">
+          <a class="btn btn-primary" href="#install">Install Simphony</a>
+          <a class="btn btn-secondary" href="https://github.com/dogo/Simphony" target="_blank" rel="noopener">View on GitHub</a>
+          <a class="btn btn-secondary" href="https://swiftpackageindex.com/dogo/Simphony" target="_blank" rel="noopener">Swift Package Index</a>
+        </div>
+
+        <div class="hero-split">
+          <div class="panel">
+            <div class="panel-bar">
+              <div class="dots">
+                <span style="background:#ef4444"></span>
+                <span style="background:#f59e0b"></span>
+                <span style="background:#22c55e"></span>
+              </div>
+              <span>NavigationTests.swift</span>
+            </div>
+            <pre><span class="kw">import</span> <span class="ty">Simphony</span>
+<span class="kw">import</span> <span class="ty">Testing</span>
+
+<span class="kw">@Suite</span>(.runtime(.iOS(<span class="num">18</span>), .iOS(<span class="num">26</span>)))
+<span class="kw">struct</span> <span class="ty">NavigationTests</span> {
+    <span class="kw">@Test func</span> testPush() {
+        <span class="cm">// Runs on iOS 18.x and iOS 26.x</span>
+    }
+
+    <span class="kw">@Test</span>(.runtime(.iOS(<span class="num">26</span>)))
+    <span class="kw">func</span> testLiquidGlass() {
+        <span class="cm">// Narrows suite constraint to iOS 26.x</span>
+    }
+
+    <span class="kw">@Test</span>(.runtime(.iOS(<span class="num">18</span>, <span class="num">2</span>)))
+    <span class="kw">func</span> testSpecificMinor() {
+        <span class="cm">// Matches iOS 18.2.x only</span>
+    }
+}</pre>
+          </div>
+
+          <div class="panel">
+            <div class="panel-bar">
+              <div class="dots">
+                <span style="background:#ef4444"></span>
+                <span style="background:#f59e0b"></span>
+                <span style="background:#22c55e"></span>
+              </div>
+              <span>simphony test --parallel 2 --coverage</span>
+            </div>
+            <pre>Simphony Test Summary — AppTests (Debug)
+====================================================
+
+| Runtime        | Device    | Pass | Fail | Time  |
+| -------------- | --------- | ---: | ---: | ----: |
+| iOS 18.5       | iPhone 16 |    <span class="ok">1</span> |    0 | 4.12s |
+| iOS 26.2       | iPhone 17 |    <span class="ok">2</span> |    0 | 4.48s |
+
+Code Coverage:
+  iOS 18.5 (18.5): 71.40% (1428/2000 lines)
+  iOS 26.2 (26.2): 84.15% (1683/2000 lines)
+  <span class="ok">Combined:        87.60% (1752/2000 lines)</span>
+
+Total: <span class="ok">3 passed</span>, 0 failed in 4.65s (exit code 0)
+Combined XCResult: .simphony/results/xcresults/combined.xcresult</pre>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section id="features">
+      <div class="container">
+        <div class="section-head">
+          <h2>Designed for real iOS CI pipelines</h2>
+          <p>No fragile scheme duplication, no redundant rebuilds, and zero dependency pollution.</p>
+        </div>
+
+        <div class="grid-3">
+          <article class="card">
+            <h3>Pure Public Swift Testing API</h3>
+            <p>Built on <code>ConditionTrait.enabled(if:)</code> with zero SPI. Incompatible tests are automatically skipped right inside Xcode (<code>Cmd+U</code>).</p>
+          </article>
+          <article class="card">
+            <h3>Zero External SPM Dependencies</h3>
+            <p>The root <code>Package.swift</code> ships only <code>Simphony</code> and <code>SimphonyModel</code> — your app never pulls <code>swift-syntax</code> into <code>Package.resolved</code>.</p>
+          </article>
+          <article class="card">
+            <h3>Build Once, Run in Parallel</h3>
+            <p>Runs <code>xcodebuild build-for-testing</code> once, enumerates tests via <code>-enumerate-tests</code>, and runs <code>test-without-building</code> across simulators.</p>
+          </article>
+          <article class="card">
+            <h3>Static Matrix Preview</h3>
+            <p>Run <code>simphony plan</code> to inspect which tests target which simulators using <code>SwiftSyntax</code> + <code>XcodeProj</code> without compiling.</p>
+          </article>
+          <article class="card">
+            <h3>Combined Coverage &amp; Reports</h3>
+            <p>Generates <code>report.json</code>, <code>junit.xml</code>, merged <code>combined.xcresult</code>, and deduplicated <code>combined.json</code> + <code>cobertura.xml</code> coverage.</p>
+          </article>
+          <article class="card">
+            <h3>Works With Your Project Setup</h3>
+            <p>Supports <code>.xcodeproj</code>, <code>.xcworkspace</code>, CocoaPods, Tuist workspaces, Xcode 16 synchronized folders, and <code>.xctestplan</code>.</p>
+          </article>
+        </div>
+      </div>
+    </section>
+
+    <section id="install">
+      <div class="container">
+        <div class="section-head">
+          <h2>Install in seconds</h2>
+          <p>Link the lightweight test library via SPM and install the <code>simphony</code> CLI via mise or Homebrew.</p>
+        </div>
+
+        <div class="install-card">
+          <div class="tab-bar">
+            <div class="tabs">
+              <button class="tab-btn active" data-tab="mise" type="button">mise (CLI)</button>
+              <button class="tab-btn" data-tab="brew" type="button">Homebrew (CLI)</button>
+              <button class="tab-btn" data-tab="spm" type="button">Package.swift (Library)</button>
+              <button class="tab-btn" data-tab="yaml" type="button">simphony.yml</button>
+            </div>
+            <button class="copy-btn" id="copyBtn" type="button">Copy</button>
+          </div>
+          <pre id="installCode">mise use -g github:dogo/Simphony@0.3.0</pre>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <footer>
+    <div class="container">
+      <div class="footer-links">
+        <a href="https://github.com/dogo/Simphony" target="_blank" rel="noopener">GitHub</a>
+        <a href="https://swiftpackageindex.com/dogo/Simphony" target="_blank" rel="noopener">Swift Package Index</a>
+        <a href="https://github.com/dogo/Simphony/blob/main/docs/technical-spec-v0.1.md" target="_blank" rel="noopener">Technical Spec</a>
+        <a href="https://github.com/dogo/Simphony/releases" target="_blank" rel="noopener">Releases</a>
+      </div>
+      <p>MIT License · Built by <a href="https://github.com/dogo">Diogo Autilio</a></p>
+    </div>
+  </footer>
+
+  <script>
+    const snippets = {
+      mise: "mise use -g github:dogo/Simphony@0.3.0",
+      brew: "brew install dogo/tap/simphony",
+      spm: `dependencies: [
+    .package(url: "https://github.com/dogo/Simphony.git", from: "0.3.0"),
+]
+// Link the "Simphony" product only to your test targets.`,
+      yaml: `version: 1
+project:
+  workspace: App.xcworkspace
+  scheme: AppTests
+runtime:
+  default: "26.0"
+  missing: fail
+execution:
+  parallelism: 2
+  reuseBuild: true
+coverage:
+  enabled: true
+  formats: [json, cobertura]`
+    };
+
+    const codeEl = document.getElementById("installCode");
+    const copyBtn = document.getElementById("copyBtn");
+
+    document.querySelectorAll(".tab-btn").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        document.querySelectorAll(".tab-btn").forEach((b) => b.classList.remove("active"));
+        btn.classList.add("active");
+        codeEl.textContent = snippets[btn.dataset.tab];
+      });
+    });
+
+    copyBtn.addEventListener("click", () => {
+      navigator.clipboard.writeText(codeEl.textContent).then(() => {
+        copyBtn.textContent = "Copied!";
+        setTimeout(() => (copyBtn.textContent = "Copy"), 1500);
+      });
+    });
+
+    fetch("https://api.github.com/repos/dogo/Simphony/releases/latest")
+      .then((r) => (r.ok ? r.json() : null))
+      .then((rel) => {
+        if (rel && rel.tag_name) {
+          document.getElementById("verPill").textContent = `${rel.tag_name} · Swift 6.0+ · Zero SPM Dependencies`;
+        }
+      })
+      .catch(() => {});
+  </script>
+</body>
+</html>
