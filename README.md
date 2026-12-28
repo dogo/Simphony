@@ -1,11 +1,52 @@
 # Simphony
 
+[![CI](https://github.com/dogo/Simphony/actions/workflows/ci.yml/badge.svg)](https://github.com/dogo/Simphony/actions/workflows/ci.yml)
+[![Latest Release](https://img.shields.io/github/v/release/dogo/Simphony)](https://github.com/dogo/Simphony/releases)
 [![Swift Versions](https://img.shields.io/endpoint?url=https%3A%2F%2Fswiftpackageindex.com%2Fapi%2Fpackages%2Fdogo%2FSimphony%2Fbadge%3Ftype%3Dswift-versions)](https://swiftpackageindex.com/dogo/Simphony)
 [![Platforms](https://img.shields.io/endpoint?url=https%3A%2F%2Fswiftpackageindex.com%2Fapi%2Fpackages%2Fdogo%2FSimphony%2Fbadge%3Ftype%3Dplatforms)](https://swiftpackageindex.com/dogo/Simphony)
+[![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 
 > Orchestrate your Swift Testing tests across Apple simulator runtimes.
 
 Simphony brings declarative, Robolectric-style runtime selection to Swift Testing on iOS. Declare which iOS simulator runtimes a `@Suite` or `@Test` should run on using a standard Swift Testing `ConditionTrait`, and let the `simphony` CLI discover tests, build once, orchestrate execution across simulators, and produce consolidated JSON, JUnit XML, and console reports.
+
+## At a Glance
+
+Annotate tests with `.runtime(...)`:
+
+```swift
+import Simphony
+import Testing
+
+@Suite(.runtime(.iOS(18), .iOS(26)))
+struct NavigationTests {
+    @Test func testPush() { /* runs on iOS 18.x and iOS 26.x */ }
+
+    @Test(.runtime(.iOS(26)))
+    func testLiquidGlass() { /* narrows suite constraint to iOS 26.x */ }
+}
+```
+
+Preview the matrix without compiling (`simphony plan`) and run with a single build (`simphony test --parallel 2 --coverage`):
+
+```text
+Simphony Test Summary — AppTests (Debug)
+================================================================
+
+| Runtime | Device | Passed | Failed | Skipped | Duration |
+| --- | --- | ---: | ---: | ---: | ---: |
+| iOS 18.5 (18.5) | iPhone 16 | 1 | 0 | 0 | 4.12s |
+| iOS 26.2 (26.2) | iPhone 17 | 2 | 0 | 0 | 4.48s |
+
+Code Coverage:
+  iOS 18.5 (18.5): 71.40% (1428/2000 lines)
+  iOS 26.2 (26.2): 84.15% (1683/2000 lines)
+  Combined: 87.60% (1752/2000 lines)
+
+Total: 3 passed, 0 failed, 0 skipped in 4.65s (exit code 0)
+Artifacts: .simphony/results
+Combined XCResult: .simphony/results/xcresults/combined.xcresult
+```
 
 ## Features
 
