@@ -2,7 +2,7 @@
 
 This document outlines the planned direction and milestone priorities for Simphony. Items are ordered by priority rather than fixed dates and may evolve based on Apple toolchain changes and community feedback.
 
-> **Current version:** `v0.3.0` — see [CHANGELOG.md](CHANGELOG.md) for released features and fixes.
+> **Current version:** `v0.4.0` — see [CHANGELOG.md](CHANGELOG.md) for released features and fixes.
 
 ---
 
@@ -26,17 +26,15 @@ This document outlines the planned direction and milestone priorities for Simpho
 - `--source-packages-path` / `execution.sourcePackagesPath` to reuse package checkouts across runs.
 - End-to-end package reuse scenario (`scripts/validate-package-reuse.sh`).
 
+### v0.4.0 — Standalone Swift Package Support
+- Offline Swift package discovery via `swift package describe --type json`, resolving Swift Testing targets, custom `path:`/`sources:`/`exclude:`, shared `.swiftpm/xcode` schemes, and `.xctestplan` files.
+- `--package`, `project.package` in `simphony.yml`, automatic `Package.swift` detection, and automatic Xcode package scheme inference (ignoring macro and plugin products) across `simphony plan`, `simphony test`, and `simphony doctor`.
+- Full `xcodebuild` package orchestration with build reuse, `-enumerate-tests`, bounded parallel simulator execution, unified `xcresults/combined.xcresult`, and combined `--coverage`.
+- Standalone multi-target SPM fixture (`Fixtures/SwiftPackage`), end-to-end validation script (`scripts/validate-swift-package.sh`), and CI integration.
+
 ---
 
 ## Upcoming
-
-### v0.4 — Standalone Swift Package Support
-Make Simphony work seamlessly for library and SDK authors developing standalone Swift packages without requiring a generated `.xcodeproj` or `.xcworkspace`.
-
-- [ ] **Package discovery:** Resolve Swift Testing targets and source files directly from `Package.swift` (via `swift package dump-package` or package manifest inspection).
-- [ ] **CLI & config support:** Add package input support (e.g., `--package` / automatic `Package.swift` detection and `project.package` in `simphony.yml`) across `simphony plan`, `simphony test`, and `simphony doctor`.
-- [ ] **Build, enumerate, and execute:** Orchestrate `xcodebuild` package schemes with build reuse, `-enumerate-tests`, bounded parallelism, unified `.xcresult`, and `--coverage`.
-- [ ] **Integration fixtures & CI:** Add standalone SPM fixture packages tested across multiple iOS simulator runtimes in CI.
 
 ### v0.5 — Expressive Runtime Constraints & Selection Policies
 Expand how tests declare version compatibility and how the CLI expands constraints into target runtimes.

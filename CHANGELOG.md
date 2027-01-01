@@ -2,6 +2,16 @@
 
 All notable changes to Simphony will be documented in this file.
 
+## [0.4.0] - 2027-01-01
+
+### Added
+- Standalone Swift Package support (`Package.swift`) without requiring a generated `.xcodeproj` or `.xcworkspace`.
+- `SwiftPackageInspector` resolving Swift Testing targets and source files offline via `swift package describe --type json`, respecting custom `path:`, `sources:`, and `exclude:` rules, custom `.swiftpm/xcode/xcshareddata/xcschemes/*.xcscheme` schemes, and `.xctestplan` files.
+- Automatic Xcode testable scheme inference for Swift packages (`<PackageName>` for single-product packages and `<PackageName>-Package` for zero- or multi-product packages, ignoring macro and plugin products).
+- `--package` CLI flag, `project.package` in `simphony.yml`, automatic `Package.swift` detection when running in a standalone package directory, and optional `--scheme` inference across `simphony plan`, `simphony test`, and `simphony doctor`.
+- `xcodebuild` package orchestration (`-workspace <packageDir>`) supporting build reuse, `-enumerate-tests`, bounded parallel simulator execution, unified `xcresults/combined.xcresult`, and combined `--coverage`.
+- Standalone Swift Package fixture (`Fixtures/SwiftPackage`), end-to-end validation script (`scripts/validate-swift-package.sh`), and CI integration.
+
 ## [0.3.0] - 2026-12-20
 
 ### Added
