@@ -56,9 +56,9 @@ public enum ConfigurationError: Error, Sendable, Equatable, CustomStringConverti
         case let .invalidYAML(details):
             "Failed to parse simphony.yml: \(details)"
         case .mutuallyExclusiveProjectAndWorkspace:
-            "Options '--project' and '--workspace' are mutually exclusive."
+            "Options '--project', '--workspace', and '--package' are mutually exclusive."
         case .missingProjectOrWorkspace:
-            "Either '--project' or '--workspace' must be specified (via CLI or simphony.yml)."
+            "Either '--project', '--workspace', or '--package' must be specified (via CLI or simphony.yml), or run from a directory containing Package.swift."
         case .missingScheme:
             "A scheme must be specified via '--scheme' or simphony.yml."
         case let .invalidParallelism(value):
@@ -82,6 +82,7 @@ public enum ConfigurationError: Error, Sendable, Equatable, CustomStringConverti
 public struct CLIConfigurationOverrides: Sendable, Hashable {
     public var projectPath: String?
     public var workspacePath: String?
+    public var packagePath: String?
     public var scheme: String?
     public var configuration: String?
     public var requestedDevice: String?
@@ -103,6 +104,7 @@ public struct CLIConfigurationOverrides: Sendable, Hashable {
     public init(
         projectPath: String? = nil,
         workspacePath: String? = nil,
+        packagePath: String? = nil,
         scheme: String? = nil,
         configuration: String? = nil,
         requestedDevice: String? = nil,
@@ -123,6 +125,7 @@ public struct CLIConfigurationOverrides: Sendable, Hashable {
     ) {
         self.projectPath = projectPath
         self.workspacePath = workspacePath
+        self.packagePath = packagePath
         self.scheme = scheme
         self.configuration = configuration
         self.requestedDevice = requestedDevice
@@ -212,12 +215,17 @@ public struct SimphonyConfiguration: Sendable, Hashable {
 }
 
 public struct ConfigurationLoader: Sendable {
-    public init() {}
+    private let packageInspector: SwiftPackageInspector
+
+    public init(packageInspector: SwiftPackageInspector = SwiftPackageInspector()) {
+        self.packageInspector = packageInspector
+    }
 
     private struct YAMLDocument: Decodable {
         struct ProjectSection: Decodable {
             let project: String?
             let workspace: String?
+            let package: String?
             let scheme: String?
             let configuration: String?
         }
@@ -289,12 +297,21 @@ public struct ConfigurationLoader: Sendable {
             nil
         }
 
-        return try resolve(yamlString: yamlString, overrides: overrides)
+        let detectedPackagePath = SwiftPackageInspector.autoDetectPackageDirectory(in: workingDirectory)
+
+        return try resolve(
+            yamlString: yamlString,
+            overrides: overrides,
+            workingDirectory: workingDirectory,
+            detectedPackagePath: detectedPackagePath
+        )
     }
 
     public func resolve(
         yamlString: String?,
-        overrides: CLIConfigurationOverrides = CLIConfigurationOverrides()
+        overrides: CLIConfigurationOverrides = CLIConfigurationOverrides(),
+        workingDirectory: String = FileManager.default.currentDirectoryPath,
+        detectedPackagePath: String? = nil
     ) throws -> SimphonyConfiguration {
         let yamlDoc: YAMLDocument?
         if let yamlString {
@@ -314,10 +331,17 @@ public struct ConfigurationLoader: Sendable {
         }
 
         // Validate mutual exclusivity at CLI level and YAML level independently.
-        if overrides.projectPath != nil, overrides.workspacePath != nil {
+        let cliContainerCount = [overrides.projectPath, overrides.workspacePath, overrides.packagePath]
+            .compactMap(\.self)
+            .count
+        if cliContainerCount > 1 {
             throw ConfigurationError.mutuallyExclusiveProjectAndWorkspace
         }
-        if yamlDoc?.project?.project != nil, yamlDoc?.project?.workspace != nil {
+
+        let yamlContainerCount = [yamlDoc?.project?.project, yamlDoc?.project?.workspace, yamlDoc?.project?.package]
+            .compactMap(\.self)
+            .count
+        if yamlContainerCount > 1 {
             throw ConfigurationError.mutuallyExclusiveProjectAndWorkspace
         }
 
@@ -326,15 +350,44 @@ public struct ConfigurationLoader: Sendable {
             container = .project(cliProject)
         } else if let cliWorkspace = overrides.workspacePath {
             container = .workspace(cliWorkspace)
+        } else if let cliPackage = overrides.packagePath {
+            container = .package(SwiftPackageInspector.normalizePackageDirectory(cliPackage))
         } else if let yamlWorkspace = yamlDoc?.project?.workspace {
             container = .workspace(yamlWorkspace)
         } else if let yamlProject = yamlDoc?.project?.project {
             container = .project(yamlProject)
+        } else if let yamlPackage = yamlDoc?.project?.package {
+            container = .package(SwiftPackageInspector.normalizePackageDirectory(yamlPackage))
+        } else if let detectedPackagePath {
+            container = .package(SwiftPackageInspector.normalizePackageDirectory(detectedPackagePath))
         } else {
             throw ConfigurationError.missingProjectOrWorkspace
         }
 
-        guard let scheme = overrides.scheme ?? yamlDoc?.project?.scheme, !scheme.isEmpty else {
+        // A YAML scheme written for a project or workspace does not apply to a package passed via '--package'.
+        let yamlSchemeBelongsToXcodeContainer = yamlDoc?.project?.project != nil || yamlDoc?.project?.workspace != nil
+        let yamlScheme = overrides.packagePath != nil && yamlSchemeBelongsToXcodeContainer
+            ? nil
+            : yamlDoc?.project?.scheme
+        let explicitScheme = overrides.scheme ?? yamlScheme
+        let scheme: String
+        if let explicitScheme {
+            guard !explicitScheme.isEmpty else {
+                throw ConfigurationError.missingScheme
+            }
+            scheme = explicitScheme
+        } else if case let .package(packagePath) = container {
+            let inspectionPath: String = if packagePath.hasPrefix("/") {
+                packagePath
+            } else {
+                URL(fileURLWithPath: workingDirectory, isDirectory: true)
+                    .appendingPathComponent(packagePath)
+                    .standardizedFileURL
+                    .path
+            }
+            let packageDescription = try packageInspector.inspect(packagePath: inspectionPath)
+            scheme = packageDescription.defaultTestableSchemeName
+        } else {
             throw ConfigurationError.missingScheme
         }
 

@@ -55,7 +55,7 @@ Combined XCResult: .simphony/results/xcresults/combined.xcresult
 - **Prefix version matching:** Supports major (`.iOS(18)`), minor (`.iOS(18, 2)`), and exact patch (`.iOS(18, 2, 1)`) using integer components.
 - **Recursive inheritance & `AND` composition:** Versions inside one trait act as `OR`; nested suites and child tests compose as `AND`.
 - **Single build reuse & bounded parallelism:** Runs `xcodebuild build-for-testing` once, enumerates authoritative test identifiers via `-enumerate-tests`, and runs `test-without-building` across simulators in parallel with isolated mutable artifacts.
-- **Project support:** Works with `.xcodeproj`, `.xcworkspace`, CocoaPods workspaces, and generated Tuist workspaces (including Xcode 16 synchronized filesystem groups and `.xctestplan` files).
+- **Project & Swift Package support:** Works with standalone Swift packages (`Package.swift` via `--package`, `project.package`, or automatic `Package.swift` detection), `.xcodeproj`, `.xcworkspace`, CocoaPods workspaces, and generated Tuist workspaces (including Xcode 16 synchronized filesystem groups and `.xctestplan` files).
 - **Consolidated reports & combined coverage:** Produces `plan.json`, `report.json`, `junit.xml` (encoding runtime in test identity), console summaries, per-runtime logs, a unified `xcresults/combined.xcresult` bundle, and—with `--coverage`—combined line-level code coverage (`coverage/combined.json`, `coverage/cobertura.xml`, and per-runtime JSON reports) with partial-coverage detection.
 
 ## Requirements
@@ -151,13 +151,23 @@ simphony doctor
 
 ### 3. Preview the execution matrix without building
 
+For an Xcode project or workspace:
+
 ```bash
 simphony plan \
   --workspace App.xcworkspace \
   --scheme AppTests
 ```
 
-`simphony plan` runs static discovery (`SwiftSyntax` + `XcodeProj`) without compiling or launching tests and explicitly labels the plan as `PROVISIONAL`.
+For a standalone Swift package (auto-detects `Package.swift` in the current directory and infers the default Xcode package scheme when `--scheme` is omitted):
+
+```bash
+simphony plan
+# or explicitly:
+simphony plan --package path/to/MyPackage
+```
+
+`simphony plan` runs static discovery (`SwiftSyntax` + `XcodeProj` or `swift package describe`) without compiling or launching tests and explicitly labels the plan as `PROVISIONAL`.
 
 ### 4. Execute tests across simulators
 
@@ -175,6 +185,12 @@ simphony test \
   --coverage-format json,cobertura
 ```
 
+Or in a standalone Swift package directory:
+
+```bash
+simphony test --parallel 2 --coverage
+```
+
 ## Configuration (`simphony.yml`)
 
 Place a `simphony.yml` file at the repository root. Precedence is **CLI flags > `simphony.yml` > defaults**:
@@ -182,8 +198,8 @@ Place a `simphony.yml` file at the repository root. Precedence is **CLI flags > 
 ```yaml
 version: 1
 project:
-  workspace: App.xcworkspace
-  scheme: AppTests
+  workspace: App.xcworkspace # or project: App.xcodeproj, or package: .
+  scheme: AppTests # optional when targeting a Swift package
   configuration: Debug
 runtime:
   default: "26.0"

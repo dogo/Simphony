@@ -3,13 +3,16 @@ import Foundation
 import SimphonyCore
 
 struct SharedExecutionOptions: ParsableArguments {
-    @Option(name: .long, help: "Path to the .xcodeproj file (mutually exclusive with --workspace).")
+    @Option(name: .long, help: "Path to the .xcodeproj file (mutually exclusive with --workspace and --package).")
     var project: String?
 
-    @Option(name: .long, help: "Path to the .xcworkspace file (mutually exclusive with --project).")
+    @Option(name: .long, help: "Path to the .xcworkspace file (mutually exclusive with --project and --package).")
     var workspace: String?
 
-    @Option(name: .long, help: "Xcode scheme to discover and test.")
+    @Option(name: .long, help: "Path to a Swift package directory or Package.swift (mutually exclusive with --project and --workspace).")
+    var package: String?
+
+    @Option(name: .long, help: "Xcode scheme to discover and test (optional for Swift packages; auto-inferred if omitted).")
     var scheme: String?
 
     @Option(name: .long, help: "Build configuration (default: Debug).")
@@ -82,6 +85,7 @@ struct SharedExecutionOptions: ParsableArguments {
         return CLIConfigurationOverrides(
             projectPath: project,
             workspacePath: workspace,
+            packagePath: package,
             scheme: scheme,
             configuration: configuration,
             requestedDevice: device,

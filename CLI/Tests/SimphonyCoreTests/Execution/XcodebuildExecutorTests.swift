@@ -2004,4 +2004,166 @@ struct XcodebuildExecutorTests {
         #expect(cov.coveredLines == 2)
         #expect(cov.executableLines == 2)
     }
+
+    @Test("Executes standalone Swift Package with -workspace packageDir, build reuse, parallel runs, merged xcresult, and combined coverage")
+    func executesStandaloneSwiftPackageEndToEndMocked() async throws {
+        let packageDir = Self.repoRoot.appendingPathComponent("Fixtures/SwiftPackage").standardizedFileURL.path
+        let sourceFile = Self.repoRoot
+            .appendingPathComponent("Fixtures/SwiftPackage/Sources/SwiftPackageFixture/RuntimeBadge.swift")
+            .standardizedFileURL.path
+
+        #expect(
+            XcodebuildCommandBuilder.containerArguments(for: .package("\(packageDir)/Package.swift"))
+                == ["-workspace", packageDir]
+        )
+
+        let tempOut = FileManager.default.temporaryDirectory
+            .appendingPathComponent("simphony-spm-exec-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: tempOut) }
+
+        let catalog = makeCatalog(versions: [
+            OSVersion(major: 17, minor: 0),
+            OSVersion(major: 27, minor: 3),
+        ])
+
+        let enumJSON = """
+        {
+          "errors": [],
+          "values": [
+            {
+              "testPlan": "SwiftPackageFixture",
+              "enabledTests": [
+                { "identifier": "SwiftPackageFixtureExtraTests/ExtraPackageTests/extraTargetIOS17()" },
+                { "identifier": "SwiftPackageFixtureExtraTests/ExtraPackageTests/extraTargetIOS27()" }
+              ],
+              "disabledTests": []
+            }
+          ]
+        }
+        """
+
+        let ios17ResultJSON = """
+        {
+          "testNodes": [
+            {
+              "name": "SwiftPackageFixtureExtraTests",
+              "nodeType": "Unit test bundle",
+              "children": [
+                {
+                  "name": "extraTargetIOS17",
+                  "nodeIdentifier": "ExtraPackageTests/extraTargetIOS17()",
+                  "nodeType": "Test Case",
+                  "result": "Passed",
+                  "durationInSeconds": 0.012
+                }
+              ]
+            }
+          ]
+        }
+        """
+
+        let ios27ResultJSON = """
+        {
+          "testNodes": [
+            {
+              "name": "SwiftPackageFixtureExtraTests",
+              "nodeType": "Unit test bundle",
+              "children": [
+                {
+                  "name": "extraTargetIOS27",
+                  "nodeIdentifier": "ExtraPackageTests/extraTargetIOS27()",
+                  "nodeType": "Test Case",
+                  "result": "Passed",
+                  "durationInSeconds": 0.018
+                }
+              ]
+            }
+          ]
+        }
+        """
+
+        let runner = RecordingMockProcessRunner { executable, args in
+            if executable.hasSuffix("xcrun") {
+                if args.starts(with: ["xcresulttool", "merge"]),
+                   let outIdx = args.firstIndex(of: "--output-path"), outIdx + 1 < args.count {
+                    try FileManager.default.createDirectory(atPath: args[outIdx + 1], withIntermediateDirectories: true)
+                    return ProcessOutput(exitCode: 0, stdout: Data(), stderr: Data())
+                }
+                if args.starts(with: ["xcresulttool", "get", "content-availability"]) {
+                    return ProcessOutput(exitCode: 0, stdout: Data(#"{"hasCoverage":true,"hasTestResults":true}"#.utf8), stderr: Data())
+                }
+                if args.starts(with: ["xcresulttool", "get", "test-results"]) {
+                    let path = args.last ?? ""
+                    let json = path.contains("ios-17.0") ? ios17ResultJSON : ios27ResultJSON
+                    return ProcessOutput(exitCode: 0, stdout: Data(json.utf8), stderr: Data())
+                }
+                if args.starts(with: ["xccov", "view", "--archive", "--json"]) {
+                    let is17 = (args.last ?? "").contains("ios-17.0")
+                    let l1 = is17 ? 1 : 0
+                    let l2 = is17 ? 0 : 1
+                    let payload = #"{"\#(sourceFile)":[{"line":5,"isExecutable":true,"executionCount":\#(l1)},{"line":9,"isExecutable":true,"executionCount":\#(l2)}]}"#
+                    return ProcessOutput(exitCode: 0, stdout: Data(payload.utf8), stderr: Data())
+                }
+                if args.starts(with: ["xccov", "view", "--report", "--json"]) {
+                    let payload = #"{"targets":[{"name":"SwiftPackageFixture","files":[{"path":"\#(sourceFile)"}]}]}"#
+                    return ProcessOutput(exitCode: 0, stdout: Data(payload.utf8), stderr: Data())
+                }
+            }
+            if args.first == "build-for-testing",
+               let ddIdx = args.firstIndex(of: "-derivedDataPath"), ddIdx + 1 < args.count {
+                let productsDir = URL(fileURLWithPath: args[ddIdx + 1]).appendingPathComponent("Build/Products", isDirectory: true)
+                try FileManager.default.createDirectory(at: productsDir, withIntermediateDirectories: true)
+                return ProcessOutput(exitCode: 0, stdout: Data("BUILD SUCCEEDED\n".utf8), stderr: Data())
+            }
+            if args.contains("-enumerate-tests"),
+               let idx = args.firstIndex(of: "-test-enumeration-output-path"), idx + 1 < args.count {
+                try Data(enumJSON.utf8).write(to: URL(fileURLWithPath: args[idx + 1]))
+                return ProcessOutput(exitCode: 0, stdout: Data(), stderr: Data())
+            }
+            if args.first == "test-without-building",
+               let idx = args.firstIndex(of: "-resultBundlePath"), idx + 1 < args.count {
+                try FileManager.default.createDirectory(atPath: args[idx + 1], withIntermediateDirectories: true)
+                return ProcessOutput(exitCode: 0, stdout: Data("TEST SUCCEEDED\n".utf8), stderr: Data())
+            }
+            return ProcessOutput(exitCode: 0, stdout: Data(), stderr: Data())
+        }
+
+        let executor = XcodebuildExecutor(
+            processRunner: runner,
+            catalogProvider: StaticCatalogProvider(catalog: catalog),
+            destinationProvider: StaticDestinationProvider(
+                eligibility: SchemeDestinationEligibility(compatibleSimulatorUDIDs: ["UDID-17-0", "UDID-27-3"])
+            )
+        )
+
+        let config = SimphonyConfiguration(
+            container: .package(packageDir),
+            scheme: "SwiftPackageFixture",
+            parallelism: 2,
+            coverage: CoverageConfiguration(enabled: true, formats: [.json, .cobertura]),
+            outputDirectory: tempOut.path,
+            onlyTesting: ["SwiftPackageFixtureExtraTests"]
+        )
+
+        let outcome = try await executor.execute(configuration: config)
+        #expect(outcome.exitCode == .success)
+        #expect(outcome.report.totals.passed == 2)
+        #expect(outcome.report.totals.failed == 0)
+        #expect(outcome.report.combinedXCResultPath != nil)
+        let coverage = try #require(outcome.report.coverage)
+        #expect(coverage.coveredLines == 2)
+        #expect(coverage.executableLines == 2)
+        #expect(coverage.isPartial == false)
+        #expect(FileManager.default.fileExists(atPath: tempOut.appendingPathComponent("coverage/combined.json").path))
+        #expect(FileManager.default.fileExists(atPath: tempOut.appendingPathComponent("coverage/cobertura.xml").path))
+
+        let xcodebuildCommands = runner.commands.filter { $0.first?.hasSuffix("xcodebuild") == true }
+        #expect(xcodebuildCommands.count == 4) // 1 build + 1 enumerate + 2 test-without-building
+        for command in xcodebuildCommands {
+            let wsIdx = try #require(command.firstIndex(of: "-workspace"))
+            #expect(command[wsIdx + 1] == packageDir)
+            let schemeIdx = try #require(command.firstIndex(of: "-scheme"))
+            #expect(command[schemeIdx + 1] == "SwiftPackageFixture")
+        }
+    }
 }

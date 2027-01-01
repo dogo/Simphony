@@ -5,10 +5,11 @@ import XcodeProj
 public enum ProjectContainer: Sendable, Hashable {
     case project(String)
     case workspace(String)
+    case package(String)
 
     public var path: String {
         switch self {
-        case let .project(path), let .workspace(path):
+        case let .project(path), let .workspace(path), let .package(path):
             path
         }
     }
@@ -46,9 +47,17 @@ public struct ResolvedProject: Sendable, Hashable {
 }
 
 public struct ProjectResolver: Sendable {
-    public init() {}
+    private let packageInspector: SwiftPackageInspector
+
+    public init(packageInspector: SwiftPackageInspector = SwiftPackageInspector()) {
+        self.packageInspector = packageInspector
+    }
 
     public func resolve(container: ProjectContainer, scheme schemeName: String) throws -> ResolvedProject {
+        if case let .package(packagePath) = container {
+            return try resolvePackage(packagePath: packagePath, scheme: schemeName)
+        }
+
         let fileManager = FileManager.default
         let standardizedContainerPath = URL(fileURLWithPath: container.path).standardizedFileURL.path
         guard fileManager.fileExists(atPath: standardizedContainerPath) else {
@@ -58,6 +67,7 @@ public struct ProjectResolver: Sendable {
         let normalizedContainer: ProjectContainer = switch container {
         case .project: .project(standardizedContainerPath)
         case .workspace: .workspace(standardizedContainerPath)
+        case .package: .package(standardizedContainerPath)
         }
 
         let projectPaths = try discoverProjectPaths(for: normalizedContainer)
@@ -150,11 +160,125 @@ public struct ProjectResolver: Sendable {
         )
     }
 
+    // MARK: - Swift Package Discovery
+
+    private func resolvePackage(
+        packagePath: String,
+        scheme schemeName: String
+    ) throws -> ResolvedProject {
+        let description = try packageInspector.inspect(packagePath: packagePath)
+        let packageDir = SwiftPackageInspector.resolveStandardizedPackageDirectory(packagePath)
+        let manifestPath = SwiftPackageInspector.manifestPath(in: packageDir)
+        let normalizedContainer = ProjectContainer.package(packageDir)
+        let testTargetsByName = Dictionary(uniqueKeysWithValues: description.testTargets.map { ($0.name, $0) })
+
+        var diagnostics: [DiscoveryDiagnostic] = []
+        let selectedTargets: [SwiftPackageTarget]
+
+        let swiftpmXcodePath = URL(fileURLWithPath: packageDir)
+            .appendingPathComponent(".swiftpm/xcode", isDirectory: true)
+            .path
+        let (found, searchedSchemePaths) = try findScheme(named: schemeName, in: [swiftpmXcodePath])
+
+        if let explicitScheme = found?.scheme {
+            let targetRefs = try extractTestableTargets(
+                from: explicitScheme,
+                schemeContainerPath: swiftpmXcodePath,
+                container: normalizedContainer,
+                diagnostics: &diagnostics
+            )
+
+            guard !targetRefs.isEmpty else {
+                throw DiscoveryError.noTestTargetsFound(scheme: schemeName)
+            }
+
+            var resolved: [SwiftPackageTarget] = []
+            var seenNames: Set<String> = []
+            for ref in targetRefs {
+                guard seenNames.insert(ref.targetName).inserted else {
+                    continue
+                }
+                if let target = testTargetsByName[ref.targetName] {
+                    resolved.append(target)
+                } else {
+                    diagnostics.append(
+                        DiscoveryDiagnostic(
+                            severity: .error,
+                            code: .missingTestTarget,
+                            message: "Test target '\(ref.targetName)' not found in Swift package '\(description.name)'."
+                        )
+                    )
+                }
+            }
+            selectedTargets = resolved
+        } else if schemeName == description.defaultTestableSchemeName {
+            guard !description.testTargets.isEmpty else {
+                throw DiscoveryError.noTestTargetsFound(scheme: schemeName)
+            }
+            selectedTargets = description.testTargets
+        } else {
+            let searched = searchedSchemePaths + [
+                "auto-generated package scheme '\(description.defaultTestableSchemeName)'",
+            ]
+            throw DiscoveryError.schemeNotFound(scheme: schemeName, searchedPaths: searched)
+        }
+
+        let resolvedTargets = selectedTargets.map { target in
+            let sourceFiles = resolvePackageSwiftSourceFiles(
+                for: target,
+                packageDir: packageDir,
+                diagnostics: &diagnostics
+            )
+            return ResolvedTestTarget(
+                name: target.name,
+                projectPath: manifestPath,
+                sourceFiles: sourceFiles
+            )
+        }
+
+        return ResolvedProject(
+            container: normalizedContainer,
+            scheme: schemeName,
+            testTargets: resolvedTargets.sorted { $0.name < $1.name },
+            diagnostics: diagnostics
+        )
+    }
+
+    private func resolvePackageSwiftSourceFiles(
+        for target: SwiftPackageTarget,
+        packageDir: String,
+        diagnostics: inout [DiscoveryDiagnostic]
+    ) -> [String] {
+        let fileManager = FileManager.default
+        let targetDirURL = URL(fileURLWithPath: packageDir, isDirectory: true)
+            .appendingPathComponent(target.path, isDirectory: true)
+        var collected: Set<String> = []
+
+        for source in target.sources where source.hasSuffix(".swift") {
+            let fullPath = targetDirURL.appendingPathComponent(source).standardizedFileURL.path
+            if fileManager.fileExists(atPath: fullPath) {
+                collected.insert(fullPath)
+            } else {
+                diagnostics.append(
+                    DiscoveryDiagnostic(
+                        severity: .warning,
+                        code: .unresolvedSourceFile,
+                        message: "Source file '\(fullPath)' referenced by package test target '\(target.name)' does not exist on disk."
+                    )
+                )
+            }
+        }
+
+        return collected.sorted()
+    }
+
     // MARK: - Workspace & Project Discovery
 
     private func discoverProjectPaths(for container: ProjectContainer) throws -> [String] {
         switch container {
         case let .project(path):
+            return [path]
+        case let .package(path):
             return [path]
         case let .workspace(workspacePath):
             let workspace = try XCWorkspace(path: Path(workspacePath))
@@ -240,6 +364,17 @@ public struct ProjectResolver: Sendable {
             searchContainers.append(projectPath)
         }
 
+        let (found, searchedPaths) = try findScheme(named: schemeName, in: searchContainers)
+        guard let found else {
+            throw DiscoveryError.schemeNotFound(scheme: schemeName, searchedPaths: searchedPaths)
+        }
+        return found
+    }
+
+    private func findScheme(
+        named schemeName: String,
+        in searchContainers: [String]
+    ) throws -> (found: (scheme: XCScheme, containerPath: String)?, searchedPaths: [String]) {
         let fileManager = FileManager.default
         var searchedPaths: [String] = []
 
@@ -249,7 +384,7 @@ public struct ProjectResolver: Sendable {
                 .path
             searchedPaths.append(sharedSchemePath)
             if fileManager.fileExists(atPath: sharedSchemePath) {
-                return try (XCScheme(pathString: sharedSchemePath), containerPath)
+                return try ((XCScheme(pathString: sharedSchemePath), containerPath), searchedPaths)
             }
         }
 
@@ -267,12 +402,12 @@ public struct ProjectResolver: Sendable {
                     .path
                 searchedPaths.append(userSchemePath)
                 if fileManager.fileExists(atPath: userSchemePath) {
-                    return try (XCScheme(pathString: userSchemePath), containerPath)
+                    return try ((XCScheme(pathString: userSchemePath), containerPath), searchedPaths)
                 }
             }
         }
 
-        throw DiscoveryError.schemeNotFound(scheme: schemeName, searchedPaths: searchedPaths)
+        return (nil, searchedPaths)
     }
 
     // MARK: - Testable Targets & Test Plans
@@ -340,10 +475,19 @@ public struct ProjectResolver: Sendable {
             reference
         }
 
-        let candidateDirs = [
-            URL(fileURLWithPath: schemeContainerPath).deletingLastPathComponent(),
-            URL(fileURLWithPath: container.path).deletingLastPathComponent(),
-        ]
+        let candidateDirs: [URL] = switch container {
+        case let .package(packageDir):
+            [
+                URL(fileURLWithPath: packageDir, isDirectory: true),
+                URL(fileURLWithPath: schemeContainerPath, isDirectory: true),
+                URL(fileURLWithPath: schemeContainerPath).deletingLastPathComponent(),
+            ]
+        case .project, .workspace:
+            [
+                URL(fileURLWithPath: schemeContainerPath).deletingLastPathComponent(),
+                URL(fileURLWithPath: container.path).deletingLastPathComponent(),
+            ]
+        }
 
         for dir in candidateDirs {
             let planURL = dir.appendingPathComponent(stripped).standardizedFileURL

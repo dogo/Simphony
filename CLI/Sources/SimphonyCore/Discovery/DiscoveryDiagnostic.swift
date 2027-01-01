@@ -67,6 +67,7 @@ public struct DiscoveryDiagnostic: Sendable, Hashable, Codable, CustomStringConv
 
 public enum DiscoveryError: Error, Sendable, Equatable, CustomStringConvertible {
     case containerNotFound(String)
+    case packageInspectionFailed(path: String, reason: String)
     case schemeNotFound(scheme: String, searchedPaths: [String])
     case noTestTargetsFound(scheme: String)
     case inventoryContainsErrors([String])
@@ -76,7 +77,9 @@ public enum DiscoveryError: Error, Sendable, Equatable, CustomStringConvertible 
     public var description: String {
         switch self {
         case let .containerNotFound(path):
-            "Project or workspace not found at '\(path)'."
+            "Project, workspace, or Swift package not found at '\(path)'."
+        case let .packageInspectionFailed(path, reason):
+            "Failed to inspect Swift package at '\(path)': \(reason)"
         case let .schemeNotFound(scheme, searched):
             "Scheme '\(scheme)' not found. Searched: \(searched.joined(separator: ", "))."
         case let .noTestTargetsFound(scheme):

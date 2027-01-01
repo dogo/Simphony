@@ -1,6 +1,15 @@
+import Foundation
 import SimphonyCore
 import SimphonyModel
 import Testing
+
+private struct StubPackageDescriber: SwiftPackageDescribing {
+    let description: SwiftPackageDescription
+
+    func describe(packageDirectory: String) throws -> SwiftPackageDescription {
+        description
+    }
+}
 
 @Suite("Configuration & Exit Code Precedence")
 struct ConfigurationAndExitCodeTests {
@@ -178,6 +187,99 @@ struct ConfigurationAndExitCodeTests {
                     coverageEnabled: true,
                     coverageFormats: ["lcov"]
                 )
+            )
+        }
+    }
+
+    @Test("Supports --package, project.package in YAML, normalization, mutual exclusivity, auto-detection, and scheme inference")
+    func packageConfigurationResolution() throws {
+        let tempPkg = FileManager.default.temporaryDirectory
+            .appendingPathComponent("simphony-cfg-pkg-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tempPkg, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempPkg) }
+        try Data("// swift-tools-version: 6.0\n".utf8).write(to: tempPkg.appendingPathComponent("Package.swift"))
+
+        let stubLoader = ConfigurationLoader(
+            packageInspector: SwiftPackageInspector(
+                describer: StubPackageDescriber(
+                    description: SwiftPackageDescription(
+                        name: "DemoKit",
+                        path: tempPkg.standardizedFileURL.path,
+                        products: [SwiftPackageProduct(name: "DemoKit", targets: ["DemoKit"])],
+                        targets: []
+                    )
+                )
+            )
+        )
+
+        // YAML project.package with Package.swift path normalizes and infers default scheme when omitted.
+        let yaml = """
+        version: 1
+        project:
+          package: \(tempPkg.appendingPathComponent("Package.swift").path)
+        """
+        let fromYAML = try stubLoader.resolve(yamlString: yaml)
+        #expect(fromYAML.container == .package(tempPkg.path))
+        #expect(fromYAML.scheme == "DemoKit")
+
+        // CLI --package overrides YAML workspace and respects explicit --scheme.
+        let yamlWithWorkspace = """
+        version: 1
+        project:
+          workspace: Legacy.xcworkspace
+          scheme: LegacyTests
+        """
+        let overridden = try stubLoader.resolve(
+            yamlString: yamlWithWorkspace,
+            overrides: CLIConfigurationOverrides(
+                packagePath: "Packages/Kit/Package.swift",
+                scheme: "CustomKitScheme"
+            )
+        )
+        #expect(overridden.container == .package("Packages/Kit"))
+        #expect(overridden.scheme == "CustomKitScheme")
+
+        // A YAML scheme written for a workspace does not leak into --package; one without a container still applies.
+        let inferred = try stubLoader.resolve(
+            yamlString: yamlWithWorkspace,
+            overrides: CLIConfigurationOverrides(packagePath: tempPkg.path)
+        )
+        #expect(inferred.scheme == "DemoKit")
+        let schemeOnlyYAML = try stubLoader.resolve(
+            yamlString: "version: 1\nproject:\n  scheme: SharedScheme\n",
+            overrides: CLIConfigurationOverrides(packagePath: tempPkg.path)
+        )
+        #expect(schemeOnlyYAML.scheme == "SharedScheme")
+
+        // Automatic Package.swift detection when running in a standalone package directory.
+        let autoDetected = try stubLoader.load(workingDirectory: tempPkg.path)
+        #expect(autoDetected.container == .package(tempPkg.standardizedFileURL.path))
+        #expect(autoDetected.scheme == "DemoKit")
+
+        // Mutual exclusivity checks at CLI and YAML levels.
+        #expect(throws: ConfigurationError.mutuallyExclusiveProjectAndWorkspace) {
+            try stubLoader.resolve(
+                yamlString: nil,
+                overrides: CLIConfigurationOverrides(
+                    projectPath: "App.xcodeproj",
+                    packagePath: "MyPkg",
+                    scheme: "MyPkg"
+                )
+            )
+        }
+        #expect(throws: ConfigurationError.mutuallyExclusiveProjectAndWorkspace) {
+            try stubLoader.resolve(
+                yamlString: nil,
+                overrides: CLIConfigurationOverrides(
+                    workspacePath: "App.xcworkspace",
+                    packagePath: "MyPkg",
+                    scheme: "MyPkg"
+                )
+            )
+        }
+        #expect(throws: ConfigurationError.mutuallyExclusiveProjectAndWorkspace) {
+            try stubLoader.resolve(
+                yamlString: "version: 1\nproject:\n  project: App.xcodeproj\n  package: MyPkg\n  scheme: MyPkg\n"
             )
         }
     }

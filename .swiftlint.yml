@@ -9,6 +9,7 @@ excluded:
   - .build
   - CLI/.build
   - .simphony
+  - Fixtures/SwiftPackage/.build
   - Fixtures/TuistProject/TuistFixture.xcodeproj
   - Fixtures/TuistProject/TuistFixture.xcworkspace
   - Fixtures/TuistProject/Derived

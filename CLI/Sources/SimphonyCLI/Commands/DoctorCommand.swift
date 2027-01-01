@@ -11,6 +11,9 @@ struct DoctorCommand: AsyncParsableCommand {
     @Option(name: .long, help: "Optional path to simphony.yml to validate.")
     var config: String?
 
+    @Option(name: .long, help: "Optional path to a Swift package directory or Package.swift to validate.")
+    var package: String?
+
     func run() async throws {
         let runner = SystemProcessRunner()
         var exitCodes: [SimphonyExitCode] = []
@@ -44,6 +47,23 @@ struct DoctorCommand: AsyncParsableCommand {
         }
 
         do {
+            let swiftOut = try await runner.run(executable: "/usr/bin/swift", arguments: ["--version"])
+            if swiftOut.exitCode == 0 {
+                let firstLine = swiftOut.stdoutString
+                    .split(whereSeparator: \.isNewline)
+                    .first
+                    .map(String.init) ?? "available"
+                print("[OK] Swift: \(firstLine)")
+            } else {
+                print("[FAIL] swift returned exit code \(swiftOut.exitCode)")
+                exitCodes.append(.runtimeUnavailable)
+            }
+        } catch {
+            print("[FAIL] swift unavailable: \(error.localizedDescription)")
+            exitCodes.append(.runtimeUnavailable)
+        }
+
+        do {
             let catalog = try await SimctlClient(processRunner: runner).loadCatalog()
             let availableRuntimes = catalog.runtimes.filter(\.isAvailable)
             if availableRuntimes.isEmpty {
@@ -72,14 +92,31 @@ struct DoctorCommand: AsyncParsableCommand {
             exitCodes.append(.runtimeUnavailable)
         }
 
-        let configPath = config ?? URL(fileURLWithPath: FileManager.default.currentDirectoryPath)
+        let cwd = FileManager.default.currentDirectoryPath
+        let configPath = config ?? URL(fileURLWithPath: cwd)
             .appendingPathComponent("simphony.yml")
             .path
 
         if FileManager.default.fileExists(atPath: configPath) {
             do {
-                let loaded = try ConfigurationLoader().load(yamlFilePath: configPath)
-                print("[OK] Configuration: \(configPath) (scheme: \(loaded.scheme))")
+                let loaded = try ConfigurationLoader().load(
+                    yamlFilePath: configPath,
+                    workingDirectory: cwd,
+                    overrides: CLIConfigurationOverrides(packagePath: package)
+                )
+                if case let .package(pkgPath) = loaded.container {
+                    let resolved = try ProjectResolver().resolve(
+                        container: loaded.container,
+                        scheme: loaded.scheme
+                    )
+                    let targetSummary = resolved.testTargets.map(\.name).joined(separator: ", ")
+                    print("[OK] Configuration: \(configPath) (package: \(pkgPath), scheme: \(loaded.scheme), test targets: \(targetSummary))")
+                } else {
+                    print("[OK] Configuration: \(configPath) (scheme: \(loaded.scheme))")
+                }
+            } catch let discoveryError as DiscoveryError {
+                print("[FAIL] Swift package discovery (\(configPath)): \(discoveryError.description)")
+                exitCodes.append(.discoveryFailure)
             } catch {
                 print("[FAIL] Configuration \(configPath): \(error)")
                 exitCodes.append(.invalidConfiguration)
@@ -87,13 +124,41 @@ struct DoctorCommand: AsyncParsableCommand {
         } else if config != nil {
             print("[FAIL] Configuration file not found at \(configPath)")
             exitCodes.append(.invalidConfiguration)
+        } else if let package {
+            validateSwiftPackage(at: package, exitCodes: &exitCodes)
+        } else if let detectedPackage = SwiftPackageInspector.autoDetectPackageDirectory(in: cwd) {
+            validateSwiftPackage(at: detectedPackage, exitCodes: &exitCodes, autoDetected: true)
         } else {
-            print("[INFO] No simphony.yml found in current directory.")
+            print("[INFO] No simphony.yml or standalone Package.swift found in current directory.")
         }
 
         let finalCode = SimphonyExitCode.resolve(exitCodes)
         if finalCode != .success {
             throw ExitCode(finalCode.rawValue)
+        }
+    }
+
+    private func validateSwiftPackage(
+        at packagePath: String,
+        exitCodes: inout [SimphonyExitCode],
+        autoDetected: Bool = false
+    ) {
+        let label = autoDetected ? "Swift package detected" : "Swift package"
+        do {
+            let description = try SwiftPackageInspector().inspect(packagePath: packagePath)
+            let resolvedDir = SwiftPackageInspector.resolveStandardizedPackageDirectory(packagePath)
+            let testTargetNames = description.testTargets.map(\.name).sorted()
+            if testTargetNames.isEmpty, autoDetected {
+                print("[INFO] \(label): \(resolvedDir) has no test targets.")
+            } else if testTargetNames.isEmpty {
+                print("[FAIL] \(label): \(resolvedDir) (scheme: \(description.defaultTestableSchemeName)) has no test targets.")
+                exitCodes.append(.discoveryFailure)
+            } else {
+                print("[OK] \(label): \(resolvedDir) (scheme: \(description.defaultTestableSchemeName), test targets: \(testTargetNames.joined(separator: ", ")))")
+            }
+        } catch {
+            print("[FAIL] \(label) '\(packagePath)': \(error)")
+            exitCodes.append(.discoveryFailure)
         }
     }
 }

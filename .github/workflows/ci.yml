@@ -77,3 +77,6 @@ jobs:
             exit 1
           fi
           "${BIN}" --version
+
+      - name: Validate standalone Swift Package fixture on iOS Simulators
+        run: ./scripts/validate-swift-package.sh DerivedData/cli/Build/Products/Release/simphony

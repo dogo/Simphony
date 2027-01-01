@@ -15,6 +15,8 @@ public enum XcodebuildCommandBuilder {
             ["-project", path]
         case let .workspace(path):
             ["-workspace", path]
+        case let .package(path):
+            ["-workspace", SwiftPackageInspector.normalizePackageDirectory(path)]
         }
     }
 
